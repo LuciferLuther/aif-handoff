@@ -164,3 +164,25 @@ RUN install -d -o node -g node /app /data /home/www
 EXPOSE 3100
 ENTRYPOINT ["docker-entrypoint.sh"]
 CMD ["npx", "tsx", "packages/mcp/src/index.ts"]
+
+# ---- Railway (single service + single persistent volume) ----
+# Railway attaches one volume to one service. Keep the existing API, agent,
+# MCP, and web proxy in one container so SQLite and project worktrees remain
+# shared exactly as they are in the production Compose stack.
+FROM agent AS railway
+RUN apt-install nginx
+COPY --chown=node:node --from=build /app/packages/api ./packages/api
+COPY --chown=node:node --from=build /app/packages/mcp ./packages/mcp
+COPY --from=build /app/packages/web/dist /usr/share/nginx/html
+COPY .docker/railway.nginx.conf /etc/nginx/nginx.conf
+COPY .docker/railway-entrypoint.sh /usr/local/bin/railway-entrypoint
+RUN chmod +x /usr/local/bin/railway-entrypoint
+ENV PORT=3009 \
+    API_BASE_URL=http://127.0.0.1:3009 \
+    DATABASE_URL=/data/aif.sqlite \
+    PROJECTS_MOUNT=/data/projects \
+    MCP_TRANSPORT=http \
+    MCP_PORT=3100 \
+    AIF_ENABLE_CODEX_LOGIN_PROXY=false
+EXPOSE 8080
+ENTRYPOINT ["railway-entrypoint"]
