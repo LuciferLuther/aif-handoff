@@ -15,7 +15,8 @@ vi.mock("../subagentQuery.js", () => ({
   executeSubagentQuery: executeSubagentQueryMock,
 }));
 
-const { createParkedIntake, findTaskById, toTaskResponse } = await import("@aif/data");
+const { createParkedIntake, findTaskById, listTriageDecisionGroups, toTaskResponse } =
+  await import("@aif/data");
 const { parseBacklogOrchestratorResult, runBacklogOrchestrator } =
   await import("../backlogOrchestrator.js");
 
@@ -56,29 +57,75 @@ function readyResult(taskId: string): string {
   return readyBatchResult([taskId]);
 }
 
-function readyBatchResult(taskIds: string[], decisions: unknown[] = []): string {
+function readyBatchResult(
+  taskIds: string[],
+  decisions: unknown[] = [],
+  needsInformationTaskIds: string[] = [],
+): string {
+  const needsInformation = new Set(needsInformationTaskIds);
   return `\`\`\`aif-backlog-triage
 ${JSON.stringify({
-  recommendations: taskIds.map((taskId) => ({
-    taskId,
-    disposition: "ready",
-    reason: "The request has a clear outcome and proof.",
-    confidence: 0.95,
-    evidenceTaskIds: [taskId],
-    canonicalTaskId: null,
-    readinessContract: {
-      outcome: "The export succeeds.",
-      scope: "Repair the export endpoint.",
-      constraints: ["Keep authentication enabled."],
-      securityBoundaries: ["Do not expose project data."],
-      acceptanceProof: ["The authenticated API journey passes."],
-      dependencyTaskIds: [],
-      predictedFileScope: [`packages/api/src/routes/${taskId}.ts`],
-      priorityRationale: "User-visible failure.",
-      productionVerifierProfile: "repository-default",
-    },
-  })),
+  recommendations: taskIds.map((taskId) =>
+    needsInformation.has(taskId)
+      ? {
+          taskId,
+          disposition: "needs_information",
+          reason: "A product choice changes the expected behavior.",
+          confidence: 0.95,
+          evidenceTaskIds: [taskId],
+          canonicalTaskId: null,
+          readinessContract: null,
+        }
+      : {
+          taskId,
+          disposition: "ready",
+          reason: "The request has a clear outcome and proof.",
+          confidence: 0.95,
+          evidenceTaskIds: [taskId],
+          canonicalTaskId: null,
+          readinessContract: {
+            outcome: "The export succeeds.",
+            scope: "Repair the export endpoint.",
+            constraints: ["Keep authentication enabled."],
+            securityBoundaries: ["Do not expose project data."],
+            acceptanceProof: ["The authenticated API journey passes."],
+            dependencyTaskIds: [],
+            predictedFileScope: [`packages/api/src/routes/${taskId}.ts`],
+            priorityRationale: "User-visible failure.",
+            productionVerifierProfile: "repository-default",
+          },
+        },
+  ),
   decisions,
+})}
+\`\`\``;
+}
+
+function decisionRepairResult(affectedTaskIds: string[]): string {
+  return `\`\`\`aif-backlog-decisions
+${JSON.stringify({
+  decisions: [
+    {
+      question: "Which user-visible behavior should this request deliver?",
+      whyItMatters: "The answer changes the acceptance criteria.",
+      recommendedChoiceId: "recommended",
+      evidenceTaskIds: affectedTaskIds,
+      affectedTaskIds,
+      choices: [
+        {
+          id: "recommended",
+          label: "Recommended behavior",
+          description: "Use the behavior supported by the project goal.",
+        },
+        {
+          id: "alternative",
+          label: "Alternative behavior",
+          description: "Use the narrower alternative behavior.",
+        },
+      ],
+      requiredRole: "product",
+    },
+  ],
 })}
 \`\`\``;
 }
@@ -201,6 +248,68 @@ ${JSON.stringify({
         triageDisposition: "ready",
       });
     });
+  });
+
+  it("repairs missing grouped decisions after all recommendation batches finish", async () => {
+    const taskIds = Array.from({ length: 13 }, (_, index) =>
+      intake(`grouped-repair-${index}`, `Grouped repair card ${index}`),
+    );
+    const missingTaskId = taskIds[12];
+    let decisionRepairCallCount = 0;
+    executeSubagentQueryMock.mockImplementation(({ prompt }: { prompt: string }) => {
+      if (prompt.includes("aif-backlog-decisions")) {
+        decisionRepairCallCount += 1;
+        return Promise.resolve({
+          resultText:
+            decisionRepairCallCount === 1
+              ? "not structured"
+              : decisionRepairResult([missingTaskId]),
+        });
+      }
+      const targetIds = currentBatchTaskIds(prompt);
+      return Promise.resolve({
+        resultText: readyBatchResult(
+          targetIds,
+          [],
+          targetIds.includes(missingTaskId) ? [missingTaskId] : [],
+        ),
+      });
+    });
+
+    await expect(runBacklogOrchestrator(PROJECT_ID)).resolves.toBe(true);
+
+    expect(executeSubagentQueryMock).toHaveBeenCalledTimes(4);
+    const repairPrompt = (executeSubagentQueryMock.mock.calls[2]?.[0] as { prompt: string }).prompt;
+    expect(repairPrompt).toContain("Analyze the complete project snapshot");
+    expect(repairPrompt).toContain(missingTaskId);
+    expect(findTaskById(missingTaskId)).toMatchObject({
+      paused: true,
+      triageDisposition: "needs_information",
+    });
+    expect(listTriageDecisionGroups(PROJECT_ID)).toEqual([
+      expect.objectContaining({ status: "open", affectedTaskIds: [missingTaskId] }),
+    ]);
+  });
+
+  it("keeps all cards parked when grouped decision repair remains invalid", async () => {
+    const taskId = intake("grouped-repair-fails", "Grouped repair fails");
+    executeSubagentQueryMock.mockImplementation(({ prompt }: { prompt: string }) => {
+      if (prompt.includes("aif-backlog-decisions")) {
+        return Promise.resolve({ resultText: "not structured" });
+      }
+      return Promise.resolve({ resultText: readyBatchResult([taskId], [], [taskId]) });
+    });
+
+    await expect(runBacklogOrchestrator(PROJECT_ID)).rejects.toThrow(
+      "did not return validated JSON",
+    );
+
+    expect(executeSubagentQueryMock).toHaveBeenCalledTimes(3);
+    expect(findTaskById(taskId)).toMatchObject({
+      paused: true,
+      triageDisposition: "pending",
+    });
+    expect(listTriageDecisionGroups(PROJECT_ID)).toEqual([]);
   });
 
   it("keeps every batch parked when one batch fails validation after repair", async () => {
