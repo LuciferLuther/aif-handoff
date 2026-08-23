@@ -44,6 +44,7 @@ const {
   findTaskById,
   getTaskOwnership,
   listTaskExecutorHistory,
+  setProjectMembership,
 } = await import("@aif/data");
 const { participantAuth } = await import("../middleware/participantAuth.js");
 const { participantCsrf } = await import("../middleware/csrf.js");
@@ -69,6 +70,11 @@ async function createAuthenticatedParticipant(role: "admin" | "member") {
   });
   expect(result.ok).toBe(true);
   if (!result.ok) throw new Error("participant creation failed");
+  setProjectMembership({
+    projectId: PROJECT_ID,
+    participantId: result.participant.id,
+    role: role === "admin" ? "project_admin" : "engineer",
+  });
   const session = createParticipantSession(result.participant.id, { ttlMs: 60_000 });
   expect(session).not.toBeNull();
   if (!session) throw new Error("session creation failed");

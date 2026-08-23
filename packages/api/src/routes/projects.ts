@@ -9,10 +9,12 @@ import {
   createRuntimeWarmupSession,
   expireStaleRuntimeWarmupSessions,
   findActiveReadyRuntimeWarmupSession,
+  findProjectMembership,
   findRuntimeProfileById,
   findTaskById,
   markRuntimeWarmupSessionFailed,
   markRuntimeWarmupSessionReady,
+  setProjectMembership,
   type RuntimeWarmupSessionRow,
 } from "@aif/data";
 import {
@@ -45,6 +47,7 @@ import {
   RoadmapGenerationError,
 } from "../services/roadmapGeneration.js";
 import { validateProjectScopedRuntimeProfileSelections } from "../services/runtimeProfileScope.js";
+import { getParticipantAuth, type ParticipantApiEnv } from "../middleware/participantAuth.js";
 import {
   resolveApiWarmupSupport,
   resolveApiWarmupSupports,
@@ -54,7 +57,7 @@ import {
 
 const log = logger("projects-route");
 
-export const projectsRouter = new Hono();
+export const projectsRouter = new Hono<ParticipantApiEnv>();
 
 const WARMUP_PROMPT =
   "Study the current project context, including its structure, architecture layers, package boundaries, conventions, and relevant documentation, so this session can be forked for future tasks. Do not edit files. Do not summarize the context; if a final response is required, reply only that warmup is complete.";
@@ -193,14 +196,33 @@ async function buildWarmupOverview(projectId: string) {
 
 // GET /projects
 projectsRouter.get("/", (c) => {
-  const all = listProjects();
+  const auth = getEnv().PARTICIPANTS_MODE_ENABLED ? getParticipantAuth(c) : null;
+  const participantId = auth?.session?.participant.id;
+  const all = listProjects().filter(
+    (project) =>
+      auth === null ||
+      auth.mode === "disabled" ||
+      auth.mode === "internal" ||
+      auth.session?.participant.role === "admin" ||
+      (participantId !== undefined && findProjectMembership(project.id, participantId) !== null),
+  );
   log.debug({ count: all.length }, "Listed all projects");
   return c.json(all);
 });
 
 // GET /projects/overview - compact task metrics and previews for the overview screen
 projectsRouter.get("/overview", (c) => {
-  const overview = listProjectTaskOverviews();
+  const auth = getEnv().PARTICIPANTS_MODE_ENABLED ? getParticipantAuth(c) : null;
+  const participantId = auth?.session?.participant.id;
+  const overview = listProjectTaskOverviews().filter(
+    (project) =>
+      auth === null ||
+      auth.mode === "disabled" ||
+      auth.mode === "internal" ||
+      auth.session?.participant.role === "admin" ||
+      (participantId !== undefined &&
+        findProjectMembership(project.projectId, participantId) !== null),
+  );
   log.debug(
     { projectCount: overview.length, responseType: "ProjectTaskOverview" },
     "Listed project task overview",
@@ -242,6 +264,16 @@ projectsRouter.post("/", jsonValidator(createProjectSchema), async (c) => {
     );
   }
   const created = result.project;
+  const participant = getEnv().PARTICIPANTS_MODE_ENABLED
+    ? getParticipantAuth(c).session?.participant
+    : null;
+  if (participant) {
+    setProjectMembership({
+      projectId: created.id,
+      participantId: participant.id,
+      role: "project_admin",
+    });
+  }
 
   log.debug({ projectId: created.id, name: body.name }, "Project created");
   broadcast({ type: "project:created", payload: created });
@@ -728,7 +760,7 @@ projectsRouter.post(
     }
 
     if (type === "project:auto_queue_advanced" && taskId) {
-      broadcast({ type, payload: { id: taskId } });
+      broadcast({ type, payload: { id: taskId } }, id);
     } else if (type === "project:runtime_limit_updated") {
       broadcast({
         type,

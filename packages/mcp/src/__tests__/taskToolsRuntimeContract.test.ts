@@ -39,6 +39,7 @@ const {
   setTaskFields,
 } = await import("@aif/data");
 const { register: registerCreateTask } = await import("../tools/createTask.js");
+const { register: registerCreateIntake } = await import("../tools/createIntake.js");
 const { register: registerUpdateTask } = await import("../tools/updateTask.js");
 const { register: registerGetTask } = await import("../tools/getTask.js");
 const { register: registerListTasks } = await import("../tools/listTasks.js");
@@ -82,6 +83,49 @@ describe("MCP task tools runtime contract", () => {
     seedProject("proj-1");
     seedProject("proj-2");
     broadcastTaskChangeMock.mockClear();
+  });
+
+  it("creates idempotent parked intake through the connector principal", async () => {
+    const server = new MockMcpServer();
+    registerCreateIntake(server as any, context as any);
+    const tool = server.tools.get("handoff_create_intake");
+    const input = {
+      projectId: "proj-1",
+      sourceType: "chat_handoff",
+      sourceId: "thread-1",
+      title: "Selected handoff",
+      selectedContextSummary: "Only the agreed work.",
+    };
+
+    const first = JSON.parse((await tool!.handler(input)).content[0].text);
+    const replay = JSON.parse((await tool!.handler(input)).content[0].text);
+
+    expect(first).toMatchObject({ created: true, task: { paused: true, status: "backlog" } });
+    expect(replay).toMatchObject({ created: false, task: { id: first.task.id } });
+    expect(broadcastTaskChangeMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("rejects intake for a missing project", async () => {
+    const server = new MockMcpServer();
+    registerCreateIntake(server as any, context as any);
+    const tool = server.tools.get("handoff_create_intake");
+    await expect(
+      tool!.handler({ projectId: "missing", sourceType: "task", title: "Missing" }),
+    ).rejects.toThrow(/Project not found/);
+  });
+
+  it("rejects pull request intake without stable repository identity", async () => {
+    const server = new MockMcpServer();
+    registerCreateIntake(server as any, context as any);
+    const tool = server.tools.get("handoff_create_intake");
+
+    await expect(
+      tool!.handler({
+        projectId: "proj-1",
+        sourceType: "github_pull_request",
+        title: "Open pull request",
+      }),
+    ).rejects.toThrow(/stable repository identity/);
   });
 
   it("rejects cross-project runtime profile on create", async () => {

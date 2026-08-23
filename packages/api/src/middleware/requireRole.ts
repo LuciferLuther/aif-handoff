@@ -52,7 +52,10 @@ export function isAdminOnlyRoute(method: string, path: string): boolean {
   if (path.startsWith("/participants")) return true;
   if (path.startsWith("/auth/codex") && path !== "/auth/codex/capabilities") return true;
   if (unsafe && path.startsWith("/projects")) {
-    return !/^\/projects\/[^/]+\/broadcast$/.test(path);
+    const projectScopedRoleRoute =
+      /^\/projects\/[^/]+\/intake\/[^/]+$/.test(path) ||
+      /^\/projects\/[^/]+\/memberships\/[^/]+$/.test(path);
+    return !/^\/projects\/[^/]+\/broadcast$/.test(path) && !projectScopedRoleRoute;
   }
   if (unsafe && path.startsWith("/settings")) return true;
   if (unsafe && path.startsWith("/runtime-profiles")) return true;

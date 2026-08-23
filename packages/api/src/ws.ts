@@ -3,7 +3,14 @@ import { upgradeWebSocket as upgradeNodeServerV2WebSocket } from "@hono/node-ser
 import type { ServerType } from "@hono/node-server";
 import type { WsEvent } from "@aif/shared";
 import { getEnv, logger } from "@aif/shared";
-import { isParticipantSessionActive, resolveParticipantSession } from "@aif/data";
+import {
+  findParticipantById,
+  findProjectById,
+  findProjectByTaskId,
+  findProjectMembership,
+  isParticipantSessionActive,
+  resolveParticipantSession,
+} from "@aif/data";
 import { WebSocketServer, type WebSocket } from "ws";
 import { randomUUID } from "node:crypto";
 import { createLegacyWebSocketBridge } from "./legacyWebSocket.js";
@@ -234,7 +241,26 @@ export function sendToClient(clientId: string, event: WsEvent): boolean {
   return true;
 }
 
-export function broadcast(event: WsEvent): void {
+const GLOBAL_PARTICIPANT_EVENTS = new Set<WsEvent["type"]>([
+  "participant:created",
+  "participant:updated",
+  "participant:deactivated",
+]);
+
+function projectIdForEvent(event: WsEvent): string | null {
+  const payload = event.payload as Record<string, unknown>;
+  if (typeof payload.projectId === "string") return payload.projectId;
+  if (typeof payload.id !== "string") return null;
+  if (event.type.startsWith("task:") || event.type.startsWith("sync:")) {
+    return findProjectByTaskId(payload.id)?.id ?? null;
+  }
+  if (event.type === "agent:wake" || event.type === "project:auto_queue_advanced") {
+    return findProjectByTaskId(payload.id)?.id ?? findProjectById(payload.id)?.id ?? null;
+  }
+  return event.type.startsWith("project:") ? payload.id : null;
+}
+
+export function broadcast(event: WsEvent, explicitProjectId?: string): void {
   if (event.type === "auth:session_revoked") {
     const payload = event.payload as { participantId?: unknown };
     if (typeof payload.participantId === "string") {
@@ -248,12 +274,23 @@ export function broadcast(event: WsEvent): void {
   }
   disconnectInvalidWebSocketSessions();
   const data = JSON.stringify(event);
+  const participantsModeEnabled = getEnv().PARTICIPANTS_MODE_ENABLED;
+  const projectId = explicitProjectId ?? projectIdForEvent(event);
   let sent = 0;
   for (const client of clients) {
-    if (client.readyState === client.OPEN) {
-      client.send(data);
-      sent++;
+    if (client.readyState !== client.OPEN) continue;
+    if (participantsModeEnabled) {
+      const participantId = socketIdentity.get(client)?.participantId;
+      const participant = participantId ? findParticipantById(participantId) : null;
+      const authorized =
+        participant?.role === "admin" ||
+        (projectId
+          ? Boolean(participantId && findProjectMembership(projectId, participantId))
+          : GLOBAL_PARTICIPANT_EVENTS.has(event.type));
+      if (!authorized) continue;
     }
+    client.send(data);
+    sent++;
   }
   log.info(
     { event: event.type, clientsSent: sent, clientsTotal: clients.size },

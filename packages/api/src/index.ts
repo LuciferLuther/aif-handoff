@@ -9,6 +9,7 @@ import { runtimeProfilesRouter } from "./routes/runtimeProfiles.js";
 import { codexAuthRouter } from "./routes/codexAuth.js";
 import { authRouter } from "./routes/auth.js";
 import { participantsRouter } from "./routes/participants.js";
+import { intakeRouter } from "./routes/intake.js";
 import { githubRouter } from "./routes/github.js";
 import { setupWebSocket, closeAllWebSocketClients } from "./ws.js";
 import { requestLogger } from "./middleware/logger.js";
@@ -20,6 +21,7 @@ import { participantAuth, type ParticipantApiEnv } from "./middleware/participan
 import { participantCsrf } from "./middleware/csrf.js";
 import { participantRouteAuthorization } from "./middleware/requireRole.js";
 import { participantCors } from "./middleware/participantCors.js";
+import { projectScopeAuthorization } from "./middleware/projectAccess.js";
 
 const log = logger("server");
 const startTime = Date.now();
@@ -35,6 +37,7 @@ app.use("*", participantCors());
 app.use("*", trackApiLoad);
 app.use("*", requestLogger);
 app.use("*", participantAuth);
+app.use("*", projectScopeAuthorization());
 app.use("*", participantRouteAuthorization());
 app.use("*", participantCsrf());
 
@@ -84,6 +87,7 @@ app.route("/auth", authRouter);
 app.route("/participants", participantsRouter);
 app.route("/projects", projectsRouter);
 app.route("/projects", githubRouter);
+app.route("/projects", intakeRouter);
 app.route("/tasks", tasksRouter);
 app.route("/chat", chatRouter);
 app.route("/settings", settingsRoutes);

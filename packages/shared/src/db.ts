@@ -98,6 +98,16 @@ function ensureTables(sqlite: Database.Database): void {
     )
   `);
   sqlite.exec(`
+    CREATE TABLE IF NOT EXISTS project_memberships (
+      project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+      participant_id TEXT NOT NULL REFERENCES participants(id) ON DELETE CASCADE,
+      role TEXT NOT NULL CHECK (role IN ('project_admin', 'engineer', 'product', 'viewer')),
+      created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+      updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+      PRIMARY KEY (project_id, participant_id)
+    )
+  `);
+  sqlite.exec(`
     CREATE TABLE IF NOT EXISTS tasks (
       id TEXT PRIMARY KEY,
       project_id TEXT NOT NULL,
@@ -167,6 +177,28 @@ function ensureTables(sqlite: Database.Database): void {
       created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
       updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
     )
+  `);
+  sqlite.exec(`
+    CREATE TABLE IF NOT EXISTS task_intake_sources (
+      task_id TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+      project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+      source_type TEXT NOT NULL CHECK (source_type IN ('task', 'request', 'bug', 'goal', 'chat_handoff', 'github_issue', 'github_pull_request')),
+      source_namespace TEXT NOT NULL,
+      account_scope TEXT NOT NULL,
+      source_id TEXT NOT NULL,
+      source_url TEXT,
+      repository_owner TEXT,
+      repository_name TEXT,
+      pull_request_number INTEGER,
+      submission_principal_kind TEXT NOT NULL CHECK (submission_principal_kind IN ('participant', 'connector')),
+      submission_principal_id TEXT NOT NULL,
+      source_author_json TEXT,
+      created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+    )
+  `);
+  sqlite.exec(`
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_task_intake_source_identity
+    ON task_intake_sources(project_id, account_scope, source_namespace, source_id)
   `);
   sqlite.exec(`
     CREATE TABLE IF NOT EXISTS task_comments (
@@ -1082,6 +1114,42 @@ const MIGRATIONS: Migration[] = [
         updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
         PRIMARY KEY (project_id, issue_number)
       );
+    `,
+  },
+  {
+    version: 29,
+    description: "Add project roles and canonical parked intake sources",
+    sql: `
+      CREATE TABLE IF NOT EXISTS project_memberships (
+        project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        participant_id TEXT NOT NULL REFERENCES participants(id) ON DELETE CASCADE,
+        role TEXT NOT NULL CHECK (role IN ('project_admin', 'engineer', 'product', 'viewer')),
+        created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+        updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+        PRIMARY KEY (project_id, participant_id)
+      );
+      INSERT OR IGNORE INTO project_memberships (project_id, participant_id, role)
+      SELECT projects.id, participants.id, 'project_admin'
+      FROM projects CROSS JOIN participants
+      WHERE participants.active = 1 AND participants.role = 'admin';
+      CREATE TABLE IF NOT EXISTS task_intake_sources (
+        task_id TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+        project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        source_type TEXT NOT NULL CHECK (source_type IN ('task', 'request', 'bug', 'goal', 'chat_handoff', 'github_issue', 'github_pull_request')),
+        source_namespace TEXT NOT NULL,
+        account_scope TEXT NOT NULL,
+        source_id TEXT NOT NULL,
+        source_url TEXT,
+        repository_owner TEXT,
+        repository_name TEXT,
+        pull_request_number INTEGER,
+        submission_principal_kind TEXT NOT NULL CHECK (submission_principal_kind IN ('participant', 'connector')),
+        submission_principal_id TEXT NOT NULL,
+        source_author_json TEXT,
+        created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_task_intake_source_identity
+      ON task_intake_sources(project_id, account_scope, source_namespace, source_id);
     `,
   },
 ];

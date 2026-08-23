@@ -1,6 +1,7 @@
 import { Hono, type Context } from "hono";
 import { getEnv, logger } from "@aif/shared";
 import {
+  createParkedIntake,
   deleteGitHubRepository,
   findGitHubIssueByTaskId,
   findGitHubRepository,
@@ -12,6 +13,7 @@ import {
   markGitHubIssueUnavailable,
   recordGitHubRepositorySync,
   setTaskFields,
+  toTaskResponse,
   updateGitHubPullRequest,
   updateTaskStatus,
   upsertGitHubRepository,
@@ -30,6 +32,7 @@ import {
   toIssueSnapshot,
 } from "../services/github.js";
 import type { ParticipantApiEnv } from "../middleware/participantAuth.js";
+import { broadcast } from "../ws.js";
 
 const log = logger("github-routes");
 const REVIEW_MARKER = "<!-- aif-github-review -->";
@@ -110,14 +113,12 @@ githubRouter.post("/:id/github/sync", jsonValidator(githubSyncSchema), async (c)
     const existingByNumber = new Map(
       listGitHubIssues(projectId).map((issue) => [issue.issueNumber, issue]),
     );
-    const hasPullDiscoveryCandidates = remoteIssues.some(
-      (issue) =>
-        !existingByNumber.get(issue.number)?.prNumber &&
-        issueIsEligible(issue, connection.eligibility),
+    const openPulls = await client.listOpenPullRequests(connection.owner, connection.name);
+    const linkedPullNumbers = new Set(
+      [...existingByNumber.values()]
+        .map((issue) => issue.prNumber)
+        .filter((number): number is number => number !== null),
     );
-    const openPulls = hasPullDiscoveryCandidates
-      ? await client.listOpenPullRequests(connection.owner, connection.name)
-      : [];
     let imported = 0;
     let updated = 0;
     let skipped = 0;
@@ -134,6 +135,7 @@ githubRouter.post("/:id/github/sync", jsonValidator(githubSyncSchema), async (c)
         ? null
         : findPullRequestClosingIssue(openPulls, issue.number);
       if (closingPull) {
+        linkedPullNumbers.add(closingPull.number);
         log.debug(
           { projectId, issueNumber: issue.number, prNumber: closingPull.number },
           "GitHub closing pull request discovered",
@@ -187,7 +189,11 @@ githubRouter.post("/:id/github/sync", jsonValidator(githubSyncSchema), async (c)
         });
         let task = findTaskById(result.taskId);
         const discoveredPullNeedsDone =
-          closingPull && task && task.status !== "done" && task.status !== "verified";
+          closingPull &&
+          task &&
+          !task.paused &&
+          task.status !== "done" &&
+          task.status !== "verified";
         if (discoveredPullNeedsDone && task) {
           updateTaskStatus(
             task.id,
@@ -227,6 +233,34 @@ githubRouter.post("/:id/github/sync", jsonValidator(githubSyncSchema), async (c)
             { kind: "system", id: "github-review", displayNameSnapshot: "GitHub Review" },
           );
         }
+      }
+    }
+    for (const pull of openPulls) {
+      if (linkedPullNumbers.has(pull.number)) continue;
+      const result = createParkedIntake({
+        envelope: {
+          projectId,
+          sourceType: "github_pull_request",
+          sourceId: `pull:${pull.number}`,
+          sourceUrl: pull.html_url,
+          title: pull.title?.trim() || `Pull request #${pull.number}`,
+          selectedContextSummary: pull.body ?? undefined,
+          repositoryOwner: connection.owner,
+          repositoryName: connection.name,
+          pullRequestNumber: pull.number,
+          sourceAuthor: pull.user?.login ? { login: pull.user.login } : undefined,
+        },
+        sourceNamespace: "github",
+        accountScope: `${connection.owner}/${connection.name}`.toLowerCase(),
+        submissionPrincipal: { kind: "connector", id: `github:${projectId}` },
+        actor: { kind: "system", id: "github-sync", displayNameSnapshot: "GitHub Sync" },
+      });
+      if (result.created) {
+        imported += 1;
+        const task = findTaskById(result.taskId);
+        if (task) broadcast({ type: "task:created", payload: toTaskResponse(task) });
+      } else {
+        updated += 1;
       }
     }
     for (const existing of existingByNumber.values()) {

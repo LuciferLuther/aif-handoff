@@ -7,7 +7,7 @@ import { eq } from "drizzle-orm";
 import { chatSessions } from "../schema.js";
 import { closeDb, createTestDb, getDb } from "../db.js";
 
-const CURRENT_SCHEMA_VERSION = 28;
+const CURRENT_SCHEMA_VERSION = 29;
 
 function removeSqliteArtifacts(dbPath: string): void {
   for (const path of [dbPath, `${dbPath}-wal`, `${dbPath}-shm`]) {
@@ -42,6 +42,56 @@ describe("db", () => {
       sqlite.close();
 
       expect(tables.map((row) => row.name)).toEqual(["github_issues", "github_repositories"]);
+      expect(userVersion).toBe(CURRENT_SCHEMA_VERSION);
+    } finally {
+      closeDb();
+      removeSqliteArtifacts(dbPath);
+    }
+  });
+
+  it("migrates project roles and parked intake sources from v28", () => {
+    closeDb();
+    const dbPath = join(tmpdir(), `aif-shared-intake-${Date.now()}-${Math.random()}.sqlite`);
+
+    try {
+      getDb(dbPath);
+      closeDb();
+      const before = new Database(dbPath);
+      before.exec(`
+        DROP TABLE project_memberships;
+        DROP TABLE task_intake_sources;
+        INSERT INTO projects (id, name, root_path) VALUES ('project-1', 'Project', '/tmp/project');
+        INSERT INTO participants (
+          id, username, normalized_username, display_name, password_hash, role, active
+        ) VALUES
+          ('admin-1', 'admin', 'admin', 'Admin', 'hash', 'admin', 1),
+          ('member-1', 'member', 'member', 'Member', 'hash', 'member', 1);
+      `);
+      before.pragma("user_version = 28");
+      before.close();
+
+      getDb(dbPath);
+      closeDb();
+      const after = new Database(dbPath, { readonly: true });
+      const tables = after
+        .prepare(
+          "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('project_memberships', 'task_intake_sources') ORDER BY name",
+        )
+        .all() as Array<{ name: string }>;
+      const memberships = after
+        .prepare("SELECT participant_id, role FROM project_memberships ORDER BY participant_id")
+        .all() as Array<{ participant_id: string; role: string }>;
+      const sourceIndex = after
+        .prepare(
+          "SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_task_intake_source_identity'",
+        )
+        .get() as { name: string } | undefined;
+      const userVersion = after.pragma("user_version", { simple: true }) as number;
+      after.close();
+
+      expect(tables.map((row) => row.name)).toEqual(["project_memberships", "task_intake_sources"]);
+      expect(memberships).toEqual([{ participant_id: "admin-1", role: "project_admin" }]);
+      expect(sourceIndex?.name).toBe("idx_task_intake_source_identity");
       expect(userVersion).toBe(CURRENT_SCHEMA_VERSION);
     } finally {
       closeDb();

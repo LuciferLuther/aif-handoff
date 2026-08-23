@@ -8,6 +8,7 @@ import {
   logger,
   projects,
   taskExecutorHistory,
+  taskIntakeSources,
   tasks,
   type GitHubEligibility,
   type GitHubIssueLink,
@@ -235,7 +236,7 @@ export function importGitHubIssueTask(input: ImportGitHubIssueInput): {
 } {
   const db = getDb();
   const now = new Date().toISOString();
-  const initialStatus = input.pullRequest ? "done" : "backlog";
+  const initialStatus = "backlog";
   let taskId = "";
   let created = false;
 
@@ -295,8 +296,27 @@ export function importGitHubIssueTask(input: ImportGitHubIssueInput): {
     if (linked.taskId) {
       taskId = linked.taskId;
       tx.update(tasks)
-        .set({ title, description, tags: JSON.stringify(tags), paused: input.state === "closed", updatedAt: now })
+        .set({ title, description, tags: JSON.stringify(tags), updatedAt: now })
         .where(eq(tasks.id, taskId))
+        .run();
+      tx.insert(taskIntakeSources)
+        .values({
+          taskId,
+          projectId: input.projectId,
+          sourceType: "github_issue",
+          sourceNamespace: "github",
+          accountScope: `${input.owner}/${input.repository}`.toLowerCase(),
+          sourceId: `issue:${input.issueNumber}`,
+          sourceUrl: input.htmlUrl,
+          repositoryOwner: input.owner,
+          repositoryName: input.repository,
+          pullRequestNumber: input.pullRequest?.number ?? null,
+          submissionPrincipalKind: "connector",
+          submissionPrincipalId: `github:${input.projectId}`,
+          sourceAuthorJson: JSON.stringify({ login: input.snapshot.author }),
+          createdAt: now,
+        })
+        .onConflictDoNothing()
         .run();
       return;
     }
@@ -328,13 +348,31 @@ export function importGitHubIssueTask(input: ImportGitHubIssueInput): {
         planTests: true,
         autoQueueCommitStatus: "pending",
         autoQueueCommitBaseSha: null,
-        paused: input.state === "closed",
+        paused: true,
         tags: JSON.stringify(tags),
         status: initialStatus,
         position: Number(maxPosition ?? 1000) + 100,
         lastHeartbeatAt: now,
         createdAt: now,
         updatedAt: now,
+      })
+      .run();
+    tx.insert(taskIntakeSources)
+      .values({
+        taskId,
+        projectId: input.projectId,
+        sourceType: "github_issue",
+        sourceNamespace: "github",
+        accountScope: `${input.owner}/${input.repository}`.toLowerCase(),
+        sourceId: `issue:${input.issueNumber}`,
+        sourceUrl: input.htmlUrl,
+        repositoryOwner: input.owner,
+        repositoryName: input.repository,
+        pullRequestNumber: input.pullRequest?.number ?? null,
+        submissionPrincipalKind: "connector",
+        submissionPrincipalId: `github:${input.projectId}`,
+        sourceAuthorJson: JSON.stringify({ login: input.snapshot.author }),
+        createdAt: now,
       })
       .run();
     tx.insert(taskExecutorHistory)

@@ -187,7 +187,9 @@ export interface GitHubPullResponse {
   html_url: string;
   state: "open" | "closed";
   merged_at: string | null;
+  title?: string;
   body: string | null;
+  user?: { login: string } | null;
   head: { sha: string };
 }
 

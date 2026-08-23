@@ -1,5 +1,11 @@
 import { z } from "zod";
-import { TASK_EVENTS, TASK_STATUSES, getEnv } from "@aif/shared";
+import {
+  INTAKE_SOURCE_TYPES,
+  PROJECT_ROLES,
+  TASK_EVENTS,
+  TASK_STATUSES,
+  getEnv,
+} from "@aif/shared";
 
 export const participantLoginSchema = z.object({
   username: z.string().trim().min(1).max(200),
@@ -36,6 +42,65 @@ export const changeParticipantPasswordSchema = z
   .refine((input) => input.currentPassword !== input.newPassword, {
     message: "New password must differ from the current password",
     path: ["newPassword"],
+  });
+
+export const setProjectMembershipSchema = z.object({
+  role: z.enum(PROJECT_ROLES),
+});
+
+export const intakeEnvelopeSchema = z
+  .object({
+    sourceType: z.enum(INTAKE_SOURCE_TYPES),
+    sourceId: z.string().trim().min(1).max(500).optional(),
+    sourceUrl: z.string().url().max(2_048).nullable().optional(),
+    title: z.string().trim().min(1).max(500),
+    selectedContextSummary: z.string().max(100_000).optional(),
+    goal: z.string().max(20_000).optional(),
+    constraints: z.string().max(20_000).optional(),
+    expectedProof: z.string().max(20_000).optional(),
+    repositoryOwner: z.string().trim().min(1).max(200).nullable().optional(),
+    repositoryName: z.string().trim().min(1).max(200).nullable().optional(),
+    pullRequestNumber: z.number().int().positive().nullable().optional(),
+    sourceAuthor: z
+      .object({
+        id: z.string().trim().min(1).max(200).optional(),
+        login: z.string().trim().min(1).max(200).optional(),
+        displayName: z.string().trim().min(1).max(200).optional(),
+      })
+      .strict()
+      .nullable()
+      .optional(),
+  })
+  .superRefine((value, context) => {
+    if (value.sourceType !== "github_issue" && value.sourceType !== "github_pull_request") return;
+    if (!value.sourceId) {
+      context.addIssue({
+        code: "custom",
+        path: ["sourceId"],
+        message: "GitHub intake requires sourceId",
+      });
+    }
+    if (!value.repositoryOwner) {
+      context.addIssue({
+        code: "custom",
+        path: ["repositoryOwner"],
+        message: "GitHub intake requires repositoryOwner",
+      });
+    }
+    if (!value.repositoryName) {
+      context.addIssue({
+        code: "custom",
+        path: ["repositoryName"],
+        message: "GitHub intake requires repositoryName",
+      });
+    }
+    if (value.sourceType === "github_pull_request" && !value.pullRequestNumber) {
+      context.addIssue({
+        code: "custom",
+        path: ["pullRequestNumber"],
+        message: "Pull request intake requires pullRequestNumber",
+      });
+    }
   });
 
 export const listParticipantsQuerySchema = z.object({

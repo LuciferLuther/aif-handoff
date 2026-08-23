@@ -875,6 +875,7 @@ describe("chat session API", () => {
       expect(mockDeleteChatSession).toHaveBeenCalledWith("session-1");
       expect(mockBroadcast).toHaveBeenCalledWith(
         expect.objectContaining({ type: "chat:session_deleted" }),
+        "proj-1",
       );
     });
   });
