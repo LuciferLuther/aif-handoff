@@ -154,6 +154,18 @@ function ensureTables(sqlite: Database.Database): void {
       manual_review_required INTEGER NOT NULL DEFAULT 0,
       auto_review_state_json TEXT,
       paused INTEGER NOT NULL DEFAULT 0,
+      triage_disposition TEXT NOT NULL DEFAULT 'pending',
+      triage_reason TEXT,
+      triage_confidence REAL,
+      triage_evidence_json TEXT NOT NULL DEFAULT '[]',
+      readiness_contract_json TEXT,
+      canonical_task_id TEXT,
+      dependency_task_ids_json TEXT NOT NULL DEFAULT '[]',
+      predicted_file_scope_json TEXT NOT NULL DEFAULT '[]',
+      decision_group_id TEXT,
+      reconciliation_run_id TEXT,
+      triaged_at TEXT,
+      triage_input_revision INTEGER NOT NULL DEFAULT 0,
       last_heartbeat_at TEXT,
       last_synced_at TEXT,
       runtime_profile_id TEXT,
@@ -199,6 +211,30 @@ function ensureTables(sqlite: Database.Database): void {
   sqlite.exec(`
     CREATE UNIQUE INDEX IF NOT EXISTS idx_task_intake_source_identity
     ON task_intake_sources(project_id, account_scope, source_namespace, source_id)
+  `);
+  sqlite.exec(`
+    CREATE TABLE IF NOT EXISTS triage_decision_groups (
+      id TEXT PRIMARY KEY,
+      project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+      question TEXT NOT NULL,
+      why_it_matters TEXT NOT NULL,
+      recommended_choice_id TEXT,
+      evidence_task_ids_json TEXT NOT NULL DEFAULT '[]',
+      affected_task_ids_json TEXT NOT NULL,
+      choices_json TEXT NOT NULL,
+      required_role TEXT NOT NULL CHECK (required_role IN ('product', 'engineer', 'project_admin')),
+      status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'answered', 'superseded')),
+      answer_choice_id TEXT,
+      answered_by TEXT,
+      answered_at TEXT,
+      reconciliation_run_id TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+      updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+    )
+  `);
+  sqlite.exec(`
+    CREATE INDEX IF NOT EXISTS idx_triage_decision_groups_project_status
+    ON triage_decision_groups(project_id, status)
   `);
   sqlite.exec(`
     CREATE TABLE IF NOT EXISTS task_comments (
@@ -1150,6 +1186,44 @@ const MIGRATIONS: Migration[] = [
       );
       CREATE UNIQUE INDEX IF NOT EXISTS idx_task_intake_source_identity
       ON task_intake_sources(project_id, account_scope, source_namespace, source_id);
+    `,
+  },
+  {
+    version: 30,
+    description: "Add holistic backlog triage state and decision groups",
+    sql: `
+      ALTER TABLE tasks ADD COLUMN triage_disposition TEXT NOT NULL DEFAULT 'pending';
+      ALTER TABLE tasks ADD COLUMN triage_reason TEXT;
+      ALTER TABLE tasks ADD COLUMN triage_confidence REAL;
+      ALTER TABLE tasks ADD COLUMN triage_evidence_json TEXT NOT NULL DEFAULT '[]';
+      ALTER TABLE tasks ADD COLUMN readiness_contract_json TEXT;
+      ALTER TABLE tasks ADD COLUMN canonical_task_id TEXT;
+      ALTER TABLE tasks ADD COLUMN dependency_task_ids_json TEXT NOT NULL DEFAULT '[]';
+      ALTER TABLE tasks ADD COLUMN predicted_file_scope_json TEXT NOT NULL DEFAULT '[]';
+      ALTER TABLE tasks ADD COLUMN decision_group_id TEXT;
+      ALTER TABLE tasks ADD COLUMN reconciliation_run_id TEXT;
+      ALTER TABLE tasks ADD COLUMN triaged_at TEXT;
+      ALTER TABLE tasks ADD COLUMN triage_input_revision INTEGER NOT NULL DEFAULT 0;
+      CREATE TABLE IF NOT EXISTS triage_decision_groups (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        question TEXT NOT NULL,
+        why_it_matters TEXT NOT NULL,
+        recommended_choice_id TEXT,
+        evidence_task_ids_json TEXT NOT NULL DEFAULT '[]',
+        affected_task_ids_json TEXT NOT NULL,
+        choices_json TEXT NOT NULL,
+        required_role TEXT NOT NULL CHECK (required_role IN ('product', 'engineer', 'project_admin')),
+        status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'answered', 'superseded')),
+        answer_choice_id TEXT,
+        answered_by TEXT,
+        answered_at TEXT,
+        reconciliation_run_id TEXT NOT NULL,
+        created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+        updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+      );
+      CREATE INDEX IF NOT EXISTS idx_triage_decision_groups_project_status
+      ON triage_decision_groups(project_id, status);
     `,
   },
 ];

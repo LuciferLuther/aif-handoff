@@ -62,6 +62,7 @@ import { setActiveStageAbortController } from "./stageAbort.js";
 import { setCoordinatorId } from "./subagentQuery.js";
 import { ensureAutoQueueTaskCommit } from "./autoQueueCommit.js";
 import { publishGitHubTask, synchronizeGitHubProjects } from "./githubWorkflow.js";
+import { reconcileBacklogs } from "./backlogOrchestrator.js";
 import {
   getRandomBackoffMinutes,
   releaseDueBlockedTasks,
@@ -1059,6 +1060,9 @@ async function runPollCycle(): Promise<void> {
   recoverStaleInProgressTasks();
   processDueScheduledTasks();
   await synchronizeGitHubProjects();
+  void reconcileBacklogs().catch((err) => {
+    log.error({ err }, "Unexpected holistic backlog reconciliation failure");
+  });
   processAutoQueueAdvance();
 
   const maxProjectLanes = env.COORDINATOR_MAX_CONCURRENT_PROJECTS;

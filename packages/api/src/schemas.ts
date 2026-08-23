@@ -48,6 +48,10 @@ export const setProjectMembershipSchema = z.object({
   role: z.enum(PROJECT_ROLES),
 });
 
+export const triageDecisionAnswerSchema = z.object({
+  choiceId: z.string().trim().min(1).max(100),
+});
+
 export const intakeEnvelopeSchema = z
   .object({
     sourceType: z.enum(INTAKE_SOURCE_TYPES),

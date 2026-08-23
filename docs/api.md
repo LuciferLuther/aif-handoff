@@ -876,6 +876,66 @@ later stage can verify and resume the exact pull request instead of rebuilding i
 }
 ```
 
+### Read Backlog Triage
+
+```text
+GET /projects/:projectId/triage
+```
+
+Any project member may read the current parking result. The response contains a
+small task projection, disposition counts, and grouped decisions; it does not
+return task descriptions, plans, runtime logs, or credentials.
+
+```json
+{
+  "health": {
+    "ready": 2,
+    "needsInformation": 1,
+    "duplicates": 1,
+    "notNeeded": 0,
+    "lowBenefit": 0,
+    "blocked": 1,
+    "pending": 0
+  },
+  "tasks": [
+    {
+      "id": "uuid",
+      "title": "Fix export authentication",
+      "status": "backlog",
+      "position": 1100,
+      "paused": false,
+      "triageDisposition": "ready",
+      "triageReason": "The outcome and proof are complete.",
+      "triageConfidence": 0.95
+    }
+  ],
+  "decisions": []
+}
+```
+
+The project-wide orchestrator runs only when both parallel execution and
+auto-queue are enabled. It inspects every Backlog card plus active project work.
+Only `ready` cards are unparked. `duplicate`, `not_needed`, `low_benefit`,
+`needs_information`, `blocked`, and malformed AI results remain parked.
+
+### Answer a Triage Decision
+
+```text
+POST /projects/:projectId/triage/decisions/:decisionId/answer
+```
+
+The open decision declares the minimum project role allowed to answer it. The
+server enforces that role and CSRF protection, validates the choice, then
+re-parks every affected card as `pending` for a fresh whole-backlog pass.
+
+```json
+{ "choiceId": "search" }
+```
+
+The response is the answered decision group. Unknown, closed, cross-project, or
+unauthorized decisions return `404` or `403`; an unsupported choice returns
+`400`.
+
 ### Manage Project Memberships
 
 ```text
@@ -892,7 +952,7 @@ Project roles are enforced on the server:
 | Role            | Access in this release                                                       |
 | --------------- | ---------------------------------------------------------------------------- |
 | `viewer`        | View project delivery data.                                                  |
-| `product`       | Viewer access plus parked intake and task comments.                          |
+| `product`       | Viewer access plus parked intake, task comments, and product triage answers. |
 | `engineer`      | Product access plus direct task engineering actions.                         |
 | `project_admin` | Engineer access plus project settings, integrations, and membership changes. |
 
@@ -999,6 +1059,13 @@ POST /tasks
 | `content` | string\|null | Base64 content (max 2MB encoded) |
 
 **Response:** `201 Created` — the created task object.
+
+When both parallel execution and auto-queue are enabled for the project, this
+normal board-form endpoint uses the same canonical parking contract as the
+intake routes. The server forces AI ownership, full Planning, Improve, Verify,
+and Review, creates the card with `triageDisposition=pending`, and keeps it
+paused until the whole-backlog orchestrator marks it Ready. In that mode,
+product members may submit the request; viewers may not.
 
 **Backlog ordering:** When `position` is not supplied by a specialized caller,
 the data layer appends the new backlog task to the tail of that project's

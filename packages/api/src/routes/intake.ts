@@ -1,17 +1,25 @@
 import { Hono } from "hono";
 import {
+  answerTriageDecision,
+  buildBacklogTriageSnapshot,
   createParkedIntake,
   findParticipantById,
   findProjectById,
   findTaskById,
   listProjectMemberships,
+  listTaskListItems,
+  listTriageDecisionGroups,
   setProjectMembership,
   toTaskResponse,
 } from "@aif/data";
 import { jsonValidator } from "../middleware/zodValidator.js";
 import { getParticipantAuth, type ParticipantApiEnv } from "../middleware/participantAuth.js";
 import { hasProjectRole } from "../middleware/projectAccess.js";
-import { intakeEnvelopeSchema, setProjectMembershipSchema } from "../schemas.js";
+import {
+  intakeEnvelopeSchema,
+  setProjectMembershipSchema,
+  triageDecisionAnswerSchema,
+} from "../schemas.js";
 import { broadcast } from "../ws.js";
 
 const SOURCE_NAMESPACES = {
@@ -74,6 +82,82 @@ intakeRouter.get("/:projectId/memberships", (c) => {
   }
   return c.json(listProjectMemberships(projectId));
 });
+
+intakeRouter.get("/:projectId/triage", (c) => {
+  const projectId = c.req.param("projectId");
+  if (!findProjectById(projectId)) {
+    return c.json({ error: "Project not found", code: "not_found" }, 404);
+  }
+  if (!hasProjectRole(c, projectId, "viewer")) {
+    return c.json({ error: "Project access required", code: "forbidden" }, 403);
+  }
+  const targetTaskIds = new Set(buildBacklogTriageSnapshot(projectId).targetTaskIds);
+  const tasks = listTaskListItems(projectId)
+    .filter((task) => targetTaskIds.has(task.id))
+    .map((task) => ({
+      id: task.id,
+      title: task.title,
+      status: task.status,
+      position: task.position,
+      paused: task.paused,
+      triageDisposition: task.triageDisposition,
+      triageReason: task.triageReason,
+      triageConfidence: task.triageConfidence,
+    }));
+  return c.json({
+    health: {
+      ready: tasks.filter((task) => task.triageDisposition === "ready").length,
+      needsInformation: tasks.filter((task) => task.triageDisposition === "needs_information")
+        .length,
+      duplicates: tasks.filter((task) => task.triageDisposition === "duplicate").length,
+      notNeeded: tasks.filter((task) => task.triageDisposition === "not_needed").length,
+      lowBenefit: tasks.filter((task) => task.triageDisposition === "low_benefit").length,
+      blocked: tasks.filter((task) => task.triageDisposition === "blocked").length,
+      pending: tasks.filter((task) => task.triageDisposition === "pending").length,
+    },
+    tasks,
+    decisions: listTriageDecisionGroups(projectId),
+  });
+});
+
+intakeRouter.post(
+  "/:projectId/triage/decisions/:decisionId/answer",
+  jsonValidator(triageDecisionAnswerSchema),
+  (c) => {
+    const projectId = c.req.param("projectId");
+    const decisionId = c.req.param("decisionId");
+    const decision = listTriageDecisionGroups(projectId).find((item) => item.id === decisionId);
+    if (!decision || decision.status !== "open") {
+      return c.json({ error: "Open decision not found", code: "not_found" }, 404);
+    }
+    if (!hasProjectRole(c, projectId, decision.requiredRole)) {
+      return c.json(
+        { error: `${decision.requiredRole} project access required`, code: "forbidden" },
+        403,
+      );
+    }
+    const participant = getParticipantAuth(c).session?.participant;
+    try {
+      const answered = answerTriageDecision({
+        projectId,
+        decisionId,
+        choiceId: c.req.valid("json").choiceId,
+        actor: {
+          kind: participant ? "participant" : "system",
+          id: participant?.id ?? null,
+          displayNameSnapshot: participant?.displayName ?? "Local operator",
+        },
+      });
+      if (!answered) {
+        return c.json({ error: "Open decision not found", code: "not_found" }, 404);
+      }
+      broadcast({ type: "agent:wake", payload: { id: decision.affectedTaskIds[0] } });
+      return c.json(answered);
+    } catch (error) {
+      return c.json({ error: error instanceof Error ? error.message : "Invalid decision" }, 400);
+    }
+  },
+);
 
 intakeRouter.put(
   "/:projectId/memberships/:participantId",

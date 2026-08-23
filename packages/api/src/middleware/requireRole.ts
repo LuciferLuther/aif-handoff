@@ -54,6 +54,7 @@ export function isAdminOnlyRoute(method: string, path: string): boolean {
   if (unsafe && path.startsWith("/projects")) {
     const projectScopedRoleRoute =
       /^\/projects\/[^/]+\/intake\/[^/]+$/.test(path) ||
+      /^\/projects\/[^/]+\/triage\/decisions\/[^/]+\/answer$/.test(path) ||
       /^\/projects\/[^/]+\/memberships\/[^/]+$/.test(path);
     return !/^\/projects\/[^/]+\/broadcast$/.test(path) && !projectScopedRoleRoute;
   }

@@ -7,7 +7,7 @@ import { eq } from "drizzle-orm";
 import { chatSessions } from "../schema.js";
 import { closeDb, createTestDb, getDb } from "../db.js";
 
-const CURRENT_SCHEMA_VERSION = 29;
+const CURRENT_SCHEMA_VERSION = 30;
 
 function removeSqliteArtifacts(dbPath: string): void {
   for (const path of [dbPath, `${dbPath}-wal`, `${dbPath}-shm`]) {
@@ -92,6 +92,58 @@ describe("db", () => {
       expect(tables.map((row) => row.name)).toEqual(["project_memberships", "task_intake_sources"]);
       expect(memberships).toEqual([{ participant_id: "admin-1", role: "project_admin" }]);
       expect(sourceIndex?.name).toBe("idx_task_intake_source_identity");
+      expect(userVersion).toBe(CURRENT_SCHEMA_VERSION);
+    } finally {
+      closeDb();
+      removeSqliteArtifacts(dbPath);
+    }
+  });
+
+  it("migrates backlog triage state from v29 without resuming parked work", () => {
+    closeDb();
+    const dbPath = join(tmpdir(), `aif-shared-triage-${Date.now()}-${Math.random()}.sqlite`);
+
+    try {
+      getDb(dbPath);
+      closeDb();
+      const before = new Database(dbPath);
+      before.exec(`
+        DROP TABLE triage_decision_groups;
+        ALTER TABLE tasks DROP COLUMN triage_disposition;
+        ALTER TABLE tasks DROP COLUMN triage_reason;
+        ALTER TABLE tasks DROP COLUMN triage_confidence;
+        ALTER TABLE tasks DROP COLUMN triage_evidence_json;
+        ALTER TABLE tasks DROP COLUMN readiness_contract_json;
+        ALTER TABLE tasks DROP COLUMN canonical_task_id;
+        ALTER TABLE tasks DROP COLUMN dependency_task_ids_json;
+        ALTER TABLE tasks DROP COLUMN predicted_file_scope_json;
+        ALTER TABLE tasks DROP COLUMN decision_group_id;
+        ALTER TABLE tasks DROP COLUMN reconciliation_run_id;
+        ALTER TABLE tasks DROP COLUMN triaged_at;
+        ALTER TABLE tasks DROP COLUMN triage_input_revision;
+        INSERT INTO projects (id, name, root_path) VALUES ('project-triage', 'Project', '/tmp/project');
+        INSERT INTO tasks (id, project_id, title, description, paused)
+        VALUES ('task-parked', 'project-triage', 'Parked', '', 1);
+      `);
+      before.pragma("user_version = 29");
+      before.close();
+
+      getDb(dbPath);
+      closeDb();
+      const after = new Database(dbPath, { readonly: true });
+      const task = after
+        .prepare("SELECT paused, triage_disposition FROM tasks WHERE id = 'task-parked'")
+        .get() as { paused: number; triage_disposition: string };
+      const decisionTable = after
+        .prepare(
+          "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'triage_decision_groups'",
+        )
+        .get() as { name: string } | undefined;
+      const userVersion = after.pragma("user_version", { simple: true }) as number;
+      after.close();
+
+      expect(task).toEqual({ paused: 1, triage_disposition: "pending" });
+      expect(decisionTable?.name).toBe("triage_decision_groups");
       expect(userVersion).toBe(CURRENT_SCHEMA_VERSION);
     } finally {
       closeDb();
