@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { Hono } from "hono";
+import { eq } from "drizzle-orm";
 import { projects } from "@aif/shared";
 import { createTestDb } from "@aif/shared/server";
 import type { ParticipantApiEnv } from "../middleware/participantAuth.js";
@@ -27,13 +28,21 @@ vi.mock("@aif/shared/server", async (importOriginal) => {
   return { ...actual, getDb: () => testDb.current };
 });
 
-const { createParticipant, createParticipantSession, findTaskById, setProjectMembership } =
-  await import("@aif/data");
+const {
+  applyBacklogTriage,
+  buildBacklogTriageSnapshot,
+  createParkedIntake,
+  createParticipant,
+  createParticipantSession,
+  findTaskById,
+  setProjectMembership,
+} = await import("@aif/data");
 const { participantAuth } = await import("../middleware/participantAuth.js");
 const { projectScopeAuthorization } = await import("../middleware/projectAccess.js");
 const { participantRouteAuthorization } = await import("../middleware/requireRole.js");
 const { participantCsrf } = await import("../middleware/csrf.js");
 const { intakeRouter } = await import("../routes/intake.js");
+const { tasksRouter } = await import("../routes/tasks.js");
 
 const PROJECT_ID = "11111111-1111-4111-8111-111111111111";
 const ORIGIN = "http://localhost:5180";
@@ -46,6 +55,7 @@ function app() {
   instance.use("*", participantCsrf());
   instance.put("/tasks/:id/probe", (c) => c.json({ ok: true }));
   instance.route("/projects", intakeRouter);
+  instance.route("/tasks", tasksRouter);
   return instance;
 }
 
@@ -125,6 +135,144 @@ describe("project intake routes", () => {
     });
   });
 
+  it("exposes backlog health and lets only the required project role answer a decision", async () => {
+    const product = await session("product");
+    const viewer = await session("viewer");
+    const taskId = createParkedIntake({
+      envelope: {
+        projectId: PROJECT_ID,
+        sourceType: "request",
+        sourceId: "ambiguous-request",
+        title: "Improve it",
+        selectedContextSummary: "The requested behavior is not defined.",
+      },
+      sourceNamespace: "codex",
+      accountScope: `participant:${product.participant.id}`,
+      submissionPrincipal: { kind: "participant", id: product.participant.id },
+      actor: {
+        kind: "participant",
+        id: product.participant.id,
+        displayNameSnapshot: product.participant.displayName,
+      },
+    }).taskId;
+    const snapshot = buildBacklogTriageSnapshot(PROJECT_ID);
+    const decisionId = "22222222-2222-4222-8222-222222222222";
+    applyBacklogTriage({
+      snapshot,
+      reconciliationRunId: "33333333-3333-4333-8333-333333333333",
+      recommendations: [
+        {
+          taskId,
+          disposition: "needs_information",
+          reason: "A material product choice is missing.",
+          confidence: 1,
+          evidenceTaskIds: [taskId],
+          canonicalTaskId: null,
+          readinessContract: null,
+        },
+      ],
+      decisions: [
+        {
+          id: decisionId,
+          question: "Which flow should improve?",
+          whyItMatters: "The answer changes scope.",
+          recommendedChoiceId: null,
+          evidenceTaskIds: [taskId],
+          affectedTaskIds: [taskId],
+          choices: [
+            { id: "search", label: "Search", description: "Improve search." },
+            { id: "export", label: "Export", description: "Improve export." },
+          ],
+          requiredRole: "product",
+        },
+      ],
+    });
+
+    const health = await app().request(`/projects/${PROJECT_ID}/triage`, {
+      headers: headers(viewer.auth),
+    });
+    expect(health.status).toBe(200);
+    expect(await health.json()).toMatchObject({
+      health: { needsInformation: 1, ready: 0 },
+      decisions: [{ id: decisionId, status: "open" }],
+    });
+
+    const viewerAnswer = await app().request(
+      `/projects/${PROJECT_ID}/triage/decisions/${decisionId}/answer`,
+      {
+        method: "POST",
+        headers: headers(viewer.auth),
+        body: JSON.stringify({ choiceId: "search" }),
+      },
+    );
+    expect(viewerAnswer.status).toBe(403);
+
+    const missingCsrf = await app().request(
+      `/projects/${PROJECT_ID}/triage/decisions/${decisionId}/answer`,
+      {
+        method: "POST",
+        headers: {
+          cookie: `test_participant_session=${product.auth.token}`,
+          origin: ORIGIN,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ choiceId: "search" }),
+      },
+    );
+    expect(missingCsrf.status).toBe(403);
+
+    const productAnswer = await app().request(
+      `/projects/${PROJECT_ID}/triage/decisions/${decisionId}/answer`,
+      {
+        method: "POST",
+        headers: headers(product.auth),
+        body: JSON.stringify({ choiceId: "search" }),
+      },
+    );
+    expect(productAnswer.status).toBe(200);
+    expect(await productAnswer.json()).toMatchObject({
+      status: "answered",
+      answerChoiceId: "search",
+    });
+    expect(findTaskById(taskId)).toMatchObject({ paused: true, triageDisposition: "pending" });
+  });
+
+  it("lets a product member use the normal board form while keeping the card parked", async () => {
+    testDb.current
+      .update(projects)
+      .set({ parallelEnabled: true, autoQueueMode: true })
+      .where(eq(projects.id, PROJECT_ID))
+      .run();
+    const product = await session("product");
+    const viewer = await session("viewer");
+    const request = {
+      method: "POST",
+      body: JSON.stringify({
+        projectId: PROJECT_ID,
+        title: "Board request",
+        description: "Deliver this to production.",
+      }),
+    } as const;
+
+    const accepted = await app().request("/tasks", {
+      ...request,
+      headers: headers(product.auth),
+    });
+    expect(accepted.status).toBe(201);
+    expect(await accepted.json()).toMatchObject({
+      paused: true,
+      triageDisposition: "pending",
+      executionOwner: "ai",
+      runPlanImprove: true,
+    });
+
+    const denied = await app().request("/tasks", {
+      ...request,
+      headers: headers(viewer.auth),
+    });
+    expect(denied.status).toBe(403);
+  });
+
   it("denies anonymous and viewer intake on the server", async () => {
     const anonymous = await app().request(`/projects/${PROJECT_ID}/intake/aif`, {
       method: "POST",
@@ -133,6 +281,9 @@ describe("project intake routes", () => {
     });
     expect(anonymous.status).toBe(401);
 
+    const anonymousTriage = await app().request(`/projects/${PROJECT_ID}/triage`);
+    expect(anonymousTriage.status).toBe(401);
+
     const { auth } = await session("viewer");
     const viewer = await app().request(`/projects/${PROJECT_ID}/intake/aif`, {
       method: "POST",
@@ -140,6 +291,16 @@ describe("project intake routes", () => {
       body: JSON.stringify({ sourceType: "task", title: "Viewer" }),
     });
     expect(viewer.status).toBe(403);
+
+    const otherProjectId = "22222222-2222-4222-8222-222222222222";
+    testDb.current
+      .insert(projects)
+      .values({ id: otherProjectId, name: "Other", rootPath: "/tmp/other" })
+      .run();
+    const crossProject = await app().request(`/projects/${otherProjectId}/triage`, {
+      headers: headers(auth),
+    });
+    expect(crossProject.status).toBe(403);
   });
 
   it("rejects pull request intake without immutable repository identity", async () => {

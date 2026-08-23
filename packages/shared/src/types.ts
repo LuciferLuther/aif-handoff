@@ -276,6 +276,55 @@ export interface TaskIntakeSource {
   createdAt: string;
 }
 
+export const TRIAGE_DISPOSITIONS = [
+  "pending",
+  "ready",
+  "duplicate",
+  "not_needed",
+  "low_benefit",
+  "needs_information",
+  "blocked",
+] as const;
+
+export type TriageDisposition = (typeof TRIAGE_DISPOSITIONS)[number];
+
+export interface TriageReadinessContract {
+  outcome: string;
+  scope: string;
+  constraints: string[];
+  securityBoundaries: string[];
+  acceptanceProof: string[];
+  dependencyTaskIds: string[];
+  predictedFileScope: string[];
+  priorityRationale: string;
+  productionVerifierProfile: string;
+}
+
+export interface TriageDecisionChoice {
+  id: string;
+  label: string;
+  description: string;
+}
+
+export interface TriageDecisionGroup {
+  id: string;
+  projectId: string;
+  question: string;
+  whyItMatters: string;
+  recommendedChoiceId: string | null;
+  evidenceTaskIds: string[];
+  affectedTaskIds: string[];
+  choices: TriageDecisionChoice[];
+  requiredRole: "product" | "engineer" | "project_admin";
+  status: "open" | "answered" | "superseded";
+  answerChoiceId: string | null;
+  answeredBy: string | null;
+  answeredAt: string | null;
+  reconciliationRunId: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface AuthSessionState {
   participantsModeEnabled: boolean;
   authenticated: boolean;
@@ -431,6 +480,18 @@ export interface Task {
   manualReviewRequired: boolean;
   autoReviewState: AutoReviewState | null;
   paused: boolean;
+  triageDisposition?: TriageDisposition;
+  triageReason?: string | null;
+  triageConfidence?: number | null;
+  triageEvidence?: string[];
+  readinessContract?: TriageReadinessContract | null;
+  canonicalTaskId?: string | null;
+  dependencyTaskIds?: string[];
+  predictedFileScope?: string[];
+  decisionGroupId?: string | null;
+  reconciliationRunId?: string | null;
+  triagedAt?: string | null;
+  triageInputRevision?: number;
   lastHeartbeatAt: string | null;
   lastSyncedAt: string | null;
   runtimeProfileId?: string | null;
@@ -481,6 +542,9 @@ export interface TaskListItem {
   maxReviewIterations: number;
   manualReviewRequired: boolean;
   paused: boolean;
+  triageDisposition?: TriageDisposition;
+  triageReason?: string | null;
+  triageConfidence?: number | null;
   lastSyncedAt: string | null;
   runtimeProfileId?: string | null;
   modelOverride?: string | null;

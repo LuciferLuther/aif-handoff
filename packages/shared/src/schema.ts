@@ -8,6 +8,7 @@ import type {
   ProjectRole,
   IntakePrincipalKind,
   IntakeSourceType,
+  TriageDisposition,
   TaskStatus,
 } from "./types.js";
 
@@ -179,6 +180,21 @@ export const tasks = sqliteTable("tasks", {
     .default(false),
   autoReviewStateJson: text("auto_review_state_json"),
   paused: integer("paused", { mode: "boolean" }).notNull().default(false),
+  triageDisposition: text("triage_disposition")
+    .$type<TriageDisposition>()
+    .notNull()
+    .default("pending"),
+  triageReason: text("triage_reason"),
+  triageConfidence: real("triage_confidence"),
+  triageEvidenceJson: text("triage_evidence_json").notNull().default("[]"),
+  readinessContractJson: text("readiness_contract_json"),
+  canonicalTaskId: text("canonical_task_id"),
+  dependencyTaskIdsJson: text("dependency_task_ids_json").notNull().default("[]"),
+  predictedFileScopeJson: text("predicted_file_scope_json").notNull().default("[]"),
+  decisionGroupId: text("decision_group_id"),
+  reconciliationRunId: text("reconciliation_run_id"),
+  triagedAt: text("triaged_at"),
+  triageInputRevision: integer("triage_input_revision").notNull().default(0),
   lastHeartbeatAt: text("last_heartbeat_at"),
   lastSyncedAt: text("last_synced_at"),
   runtimeProfileId: text("runtime_profile_id"),
@@ -209,6 +225,33 @@ export const tasks = sqliteTable("tasks", {
 
 export type TaskRow = typeof tasks.$inferSelect;
 export type NewTaskRow = typeof tasks.$inferInsert;
+
+export const triageDecisionGroups = sqliteTable("triage_decision_groups", {
+  id: text("id").primaryKey(),
+  projectId: text("project_id")
+    .notNull()
+    .references(() => projects.id, { onDelete: "cascade" }),
+  question: text("question").notNull(),
+  whyItMatters: text("why_it_matters").notNull(),
+  recommendedChoiceId: text("recommended_choice_id"),
+  evidenceTaskIdsJson: text("evidence_task_ids_json").notNull().default("[]"),
+  affectedTaskIdsJson: text("affected_task_ids_json").notNull(),
+  choicesJson: text("choices_json").notNull(),
+  requiredRole: text("required_role").$type<"product" | "engineer" | "project_admin">().notNull(),
+  status: text("status").$type<"open" | "answered" | "superseded">().notNull().default("open"),
+  answerChoiceId: text("answer_choice_id"),
+  answeredBy: text("answered_by"),
+  answeredAt: text("answered_at"),
+  reconciliationRunId: text("reconciliation_run_id").notNull(),
+  createdAt: text("created_at")
+    .notNull()
+    .default(sql`(strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))`),
+  updatedAt: text("updated_at")
+    .notNull()
+    .default(sql`(strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))`),
+});
+
+export type TriageDecisionGroupRow = typeof triageDecisionGroups.$inferSelect;
 
 export const taskIntakeSources = sqliteTable(
   "task_intake_sources",

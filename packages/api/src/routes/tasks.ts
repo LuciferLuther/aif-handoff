@@ -58,6 +58,7 @@ import {
   listTaskExecutorHistory,
   findGitHubIssueByTaskId,
   findProjectMembership,
+  createParkedIntake,
   type TaskRow,
   type TaskOwnershipFilters,
 } from "@aif/data";
@@ -371,17 +372,51 @@ tasksRouter.get("/", (c) => {
 // POST /tasks — create
 tasksRouter.post("/", jsonValidator(createTaskSchema), async (c) => {
   const body = c.req.valid("json");
+  const project = findProjectById(body.projectId);
+  const autonomousIntake = Boolean(project?.parallelEnabled && project.autoQueueMode);
   const projectAuth = getEnv().PARTICIPANTS_MODE_ENABLED ? getParticipantAuth(c) : null;
   if (
     projectAuth !== null &&
     projectAuth.mode !== "disabled" &&
     projectAuth.mode !== "internal" &&
-    !hasProjectRole(c, body.projectId, "engineer")
+    !hasProjectRole(c, body.projectId, autonomousIntake ? "product" : "engineer")
   ) {
-    return c.json({ error: "Engineer project access required", code: "forbidden" }, 403);
+    return c.json(
+      {
+        error: `${autonomousIntake ? "Product" : "Engineer"} project access required`,
+        code: "forbidden",
+      },
+      403,
+    );
   }
   const actionContext = requestActionContext(c);
   const actor = actionContext.actor;
+  if (project && autonomousIntake) {
+    const result = createParkedIntake({
+      envelope: {
+        projectId: body.projectId,
+        sourceType: body.isFix ? "bug" : "task",
+        title: body.title,
+        selectedContextSummary: body.description,
+      },
+      sourceNamespace: "ui",
+      accountScope: `participant:${actor.id ?? "local"}`,
+      submissionPrincipal: { kind: "participant", id: actor.id ?? "local" },
+      actor,
+    });
+    if (body.attachments.length > 0) {
+      const persisted = await persistAttachments(body.attachments, {
+        projectRoot: project.rootPath,
+        taskId: result.taskId,
+      });
+      updateTask(result.taskId, { attachments: persisted });
+    }
+    const created = findTaskById(result.taskId);
+    if (!created) return c.json({ error: "Intake task was not persisted" }, 500);
+    broadcast({ type: "task:created", payload: toTaskBroadcastPayload(created, actor) });
+    broadcast({ type: "agent:wake", payload: { id: created.id } });
+    return c.json(toTaskRouteResponse(created, undefined, undefined, actionContext), 201);
+  }
   if (
     actionContext.participantsModeEnabled &&
     actionContext.participantRole === "member" &&
@@ -425,7 +460,6 @@ tasksRouter.post("/", jsonValidator(createTaskSchema), async (c) => {
   }
 
   // Resolve planPath default from project config.yaml (if present)
-  const project = findProjectById(body.projectId);
   const defaultPlanPath = project
     ? getProjectConfig(project.rootPath).paths.plan
     : ".ai-factory/PLAN.md";

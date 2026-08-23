@@ -68,6 +68,7 @@ import {
   type TaskAssigneeSummary,
   type TaskComment,
   type TaskListItem,
+  type TriageReadinessContract,
   type ParticipantSummary,
   type AuditActor,
   type ExecutionOwner,
@@ -98,11 +99,8 @@ export * from "./normalizeBacklogPositions.js";
 export * from "./github.js";
 export * from "./projectMemberships.js";
 export * from "./intake.js";
-export {
-  appendAuditEvent,
-  listAuditEvents,
-  type AppendAuditEventInput,
-} from "./audit.js";
+export * from "./backlogTriage.js";
+export { appendAuditEvent, listAuditEvents, type AppendAuditEventInput } from "./audit.js";
 export {
   authenticateParticipant,
   createParticipantSession,
@@ -222,12 +220,7 @@ export interface CreateRuntimeWarmupSessionInput extends RuntimeWarmupScopeInput
 export type TaskFieldsPatch = Partial<
   Omit<
     TaskRow,
-    | "id"
-    | "projectId"
-    | "createdAt"
-    | "status"
-    | "executionOwner"
-    | "ownershipRevision"
+    "id" | "projectId" | "createdAt" | "status" | "executionOwner" | "ownershipRevision"
   >
 > & {
   autoReviewState?: AutoReviewState | null;
@@ -313,6 +306,10 @@ export function toTaskResponse(
     activeRuntimeSelectionJson: _activeRuntimeSelectionJson,
     activeRuntimeStatus: _activeRuntimeStatus,
     runtimeLimitSnapshotJson,
+    triageEvidenceJson,
+    readinessContractJson,
+    dependencyTaskIdsJson,
+    predictedFileScopeJson,
     ...rest
   } = task;
   return {
@@ -334,6 +331,10 @@ export function toTaskResponse(
     ),
     autoReviewState: parseAutoReviewState(autoReviewStateJson),
     runtimeOptions: parseRuntimeObject(runtimeOptionsJson),
+    triageEvidence: parseTags(triageEvidenceJson),
+    readinessContract: parseRuntimeObject(readinessContractJson) as TriageReadinessContract | null,
+    dependencyTaskIds: parseTags(dependencyTaskIdsJson),
+    predictedFileScope: parseTags(predictedFileScopeJson),
     agentActivityLog: redactTaskTextForExternalUse(task.agentActivityLog),
     runtimeLimitSnapshot: parseTaskRuntimeLimitSnapshot(runtimeLimitSnapshotJson, task.id),
   };
@@ -382,7 +383,10 @@ function parseStringRecord(value: unknown): Record<string, string> | null {
   return result;
 }
 
-function readOptionalString(value: Record<string, unknown>, key: string): string | null | undefined {
+function readOptionalString(
+  value: Record<string, unknown>,
+  key: string,
+): string | null | undefined {
   const raw = value[key];
   if (raw === null) return null;
   if (raw === undefined) return undefined;
@@ -499,10 +503,7 @@ function parseRuntimeLimitWindow(
   rawLength: number,
 ): RuntimeLimitWindow | null {
   if (!isObjectRecord(value) || typeof value.scope !== "string") {
-    log.warn(
-      { entity, entityId, index, rawLength },
-      "Malformed persisted runtime-limit window",
-    );
+    log.warn({ entity, entityId, index, rawLength }, "Malformed persisted runtime-limit window");
     return null;
   }
 
@@ -630,7 +631,10 @@ function parseAutoReviewState(raw: string | null | undefined): AutoReviewState |
   if (!raw) return null;
 
   const warnMalformed = (reason: string, extra: Record<string, unknown> = {}) => {
-    log.warn({ reason, rawLength: raw.length, ...extra }, "Malformed persisted auto-review payload");
+    log.warn(
+      { reason, rawLength: raw.length, ...extra },
+      "Malformed persisted auto-review payload",
+    );
   };
 
   try {
@@ -643,8 +647,7 @@ function parseAutoReviewState(raw: string | null | undefined): AutoReviewState |
     const candidate = parsed as Record<string, unknown>;
 
     const strategy =
-      typeof candidate.strategy === "string" &&
-      AUTO_REVIEW_STRATEGY_SET.has(candidate.strategy)
+      typeof candidate.strategy === "string" && AUTO_REVIEW_STRATEGY_SET.has(candidate.strategy)
         ? candidate.strategy
         : null;
     const iteration =
@@ -764,15 +767,13 @@ function taskCommentSelection() {
   };
 }
 
-function hydrateCommentSelection(
-  row: {
-    comment: CommentRow;
-    participantId: string | null;
-    participantDisplayName: string | null;
-    participantRole: "admin" | "member" | null;
-    participantActive: boolean | null;
-  },
-): HydratedCommentRow {
+function hydrateCommentSelection(row: {
+  comment: CommentRow;
+  participantId: string | null;
+  participantDisplayName: string | null;
+  participantRole: "admin" | "member" | null;
+  participantActive: boolean | null;
+}): HydratedCommentRow {
   if (
     row.participantId === null ||
     row.participantDisplayName === null ||
@@ -839,17 +840,47 @@ export function listTasks(
   return hydrateTaskRows(rows);
 }
 
-type TaskListItemRow = Pick<TaskRow,
-  | "id" | "projectId" | "title" | "description" | "status" | "priority" | "position"
-  | "autoMode" | "executionOwner" | "ownershipRevision"
-  | "skipReview" | "runPostVerify"
-  | "isFix" | "paused" | "roadmapAlias" | "tags"
-  | "runtimeProfileId" | "modelOverride"
-  | "blockedReason" | "blockedFromStatus" | "retryAfter" | "retryCount"
-  | "reworkRequested" | "reviewIterationCount" | "maxReviewIterations" | "manualReviewRequired"
-  | "runtimeLimitSnapshotJson" | "runtimeLimitUpdatedAt"
-  | "tokenInput" | "tokenOutput" | "tokenTotal" | "costUsd"
-  | "lastSyncedAt" | "scheduledAt" | "createdAt" | "updatedAt"
+type TaskListItemRow = Pick<
+  TaskRow,
+  | "id"
+  | "projectId"
+  | "title"
+  | "description"
+  | "status"
+  | "priority"
+  | "position"
+  | "autoMode"
+  | "executionOwner"
+  | "ownershipRevision"
+  | "skipReview"
+  | "runPostVerify"
+  | "isFix"
+  | "paused"
+  | "triageDisposition"
+  | "triageReason"
+  | "triageConfidence"
+  | "roadmapAlias"
+  | "tags"
+  | "runtimeProfileId"
+  | "modelOverride"
+  | "blockedReason"
+  | "blockedFromStatus"
+  | "retryAfter"
+  | "retryCount"
+  | "reworkRequested"
+  | "reviewIterationCount"
+  | "maxReviewIterations"
+  | "manualReviewRequired"
+  | "runtimeLimitSnapshotJson"
+  | "runtimeLimitUpdatedAt"
+  | "tokenInput"
+  | "tokenOutput"
+  | "tokenTotal"
+  | "costUsd"
+  | "lastSyncedAt"
+  | "scheduledAt"
+  | "createdAt"
+  | "updatedAt"
 > & { hasPlan: boolean | number };
 
 const TASK_LIST_COLUMNS = {
@@ -867,6 +898,9 @@ const TASK_LIST_COLUMNS = {
   runPostVerify: tasks.runPostVerify,
   isFix: tasks.isFix,
   paused: tasks.paused,
+  triageDisposition: tasks.triageDisposition,
+  triageReason: tasks.triageReason,
+  triageConfidence: tasks.triageConfidence,
   roadmapAlias: tasks.roadmapAlias,
   tags: tasks.tags,
   runtimeProfileId: tasks.runtimeProfileId,
@@ -913,14 +947,7 @@ export function toTaskListItem(
   assignees: TaskAssigneeSummary[] = [],
   actionContext: TaskActionContext = LEGACY_TASK_ACTION_CONTEXT,
 ): TaskListItem {
-  const {
-    tags,
-    runtimeLimitSnapshotJson,
-    hasPlan,
-    skipReview,
-    runPostVerify,
-    ...rest
-  } = row;
+  const { tags, runtimeLimitSnapshotJson, hasPlan, skipReview, runPostVerify, ...rest } = row;
   return {
     ...rest,
     tags: parseTags(tags),
@@ -961,13 +988,7 @@ export function listTaskListItems(
 
   rows.sort(compareTaskListRows);
   log.debug({ projectId, count: rows.length, projection: "task-list" }, "Listed task list items");
-  return rows.map((row) =>
-    toTaskListItem(
-      row,
-      assigneesByTaskId.get(row.id) ?? [],
-      actionContext,
-    ),
-  );
+  return rows.map((row) => toTaskListItem(row, assigneesByTaskId.get(row.id) ?? [], actionContext));
 }
 
 export function getMinBacklogPosition(projectId: string): number | null {
@@ -989,16 +1010,40 @@ export function getMaxBacklogPosition(projectId: string): number | null {
 }
 
 /** Summary projection — excludes heavy text fields for list/search responses. */
-export type TaskSummaryRow = Pick<TaskRow,
-  | "id" | "projectId" | "title" | "status" | "priority" | "position"
-  | "autoMode" | "executionOwner" | "ownershipRevision"
-  | "skipReview" | "runPostVerify"
-  | "isFix" | "paused" | "roadmapAlias" | "tags"
-  | "runtimeProfileId" | "modelOverride"
-  | "blockedReason" | "blockedFromStatus" | "retryAfter" | "retryCount"
-  | "reworkRequested" | "reviewIterationCount" | "maxReviewIterations" | "manualReviewRequired"
-  | "runtimeLimitSnapshotJson" | "runtimeLimitUpdatedAt"
-  | "tokenTotal" | "costUsd" | "lastSyncedAt" | "createdAt" | "updatedAt"
+export type TaskSummaryRow = Pick<
+  TaskRow,
+  | "id"
+  | "projectId"
+  | "title"
+  | "status"
+  | "priority"
+  | "position"
+  | "autoMode"
+  | "executionOwner"
+  | "ownershipRevision"
+  | "skipReview"
+  | "runPostVerify"
+  | "isFix"
+  | "paused"
+  | "roadmapAlias"
+  | "tags"
+  | "runtimeProfileId"
+  | "modelOverride"
+  | "blockedReason"
+  | "blockedFromStatus"
+  | "retryAfter"
+  | "retryCount"
+  | "reworkRequested"
+  | "reviewIterationCount"
+  | "maxReviewIterations"
+  | "manualReviewRequired"
+  | "runtimeLimitSnapshotJson"
+  | "runtimeLimitUpdatedAt"
+  | "tokenTotal"
+  | "costUsd"
+  | "lastSyncedAt"
+  | "createdAt"
+  | "updatedAt"
 > & { assignees?: TaskAssigneeSummary[] };
 
 const SUMMARY_COLUMNS = {
@@ -1047,12 +1092,14 @@ export interface PaginatedResult<T> {
  * List tasks with pagination and optional filters.
  * Returns summary rows (no plan, description, logs) to keep payloads small.
  */
-export function listTasksPaginated(options: {
-  projectId?: string;
-  status?: string;
-  limit?: number;
-  offset?: number;
-} & TaskOwnershipFilters): PaginatedResult<TaskSummaryRow> {
+export function listTasksPaginated(
+  options: {
+    projectId?: string;
+    status?: string;
+    limit?: number;
+    offset?: number;
+  } & TaskOwnershipFilters,
+): PaginatedResult<TaskSummaryRow> {
   const db = getDb();
   const lim = Math.min(options.limit ?? 20, 100);
   const off = options.offset ?? 0;
@@ -1064,11 +1111,7 @@ export function listTasksPaginated(options: {
 
   const where = conditions.length > 0 ? and(...conditions) : undefined;
 
-  const total = db
-    .select({ count: count() })
-    .from(tasks)
-    .where(where)
-    .get()?.count ?? 0;
+  const total = db.select({ count: count() }).from(tasks).where(where).get()?.count ?? 0;
 
   const items = db
     .select(SUMMARY_COLUMNS)
@@ -1094,30 +1137,26 @@ export function listTasksPaginated(options: {
 /**
  * Search tasks with pagination. Returns summary rows.
  */
-export function searchTasksPaginated(options: {
-  query: string;
-  projectId?: string;
-  limit?: number;
-  offset?: number;
-} & TaskOwnershipFilters): PaginatedResult<TaskSummaryRow> {
+export function searchTasksPaginated(
+  options: {
+    query: string;
+    projectId?: string;
+    limit?: number;
+    offset?: number;
+  } & TaskOwnershipFilters,
+): PaginatedResult<TaskSummaryRow> {
   const db = getDb();
   const lim = Math.min(options.limit ?? 20, 50);
   const off = options.offset ?? 0;
   const pattern = `%${options.query}%`;
 
-  const conditions = [
-    or(like(tasks.title, pattern), like(tasks.description, pattern)),
-  ];
+  const conditions = [or(like(tasks.title, pattern), like(tasks.description, pattern))];
   if (options.projectId) conditions.push(eq(tasks.projectId, options.projectId));
   conditions.push(...buildTaskOwnershipConditions(options));
 
   const where = and(...conditions);
 
-  const total = db
-    .select({ count: count() })
-    .from(tasks)
-    .where(where)
-    .get()?.count ?? 0;
+  const total = db.select({ count: count() }).from(tasks).where(where).get()?.count ?? 0;
 
   const items = db
     .select(SUMMARY_COLUMNS)
@@ -1246,12 +1285,8 @@ export function createTask(input: {
           .orderBy(asc(participants.displayName), asc(participants.id))
           .all();
   const hasInvalidAssignees =
-    assignees.length !== assigneeIds.length ||
-    assignees.some((participant) => !participant.active);
-  if (
-    hasInvalidAssignees ||
-    (executionOwner === "ai" && assigneeIds.length > 0)
-  ) {
+    assignees.length !== assigneeIds.length || assignees.some((participant) => !participant.active);
+  if (hasInvalidAssignees || (executionOwner === "ai" && assigneeIds.length > 0)) {
     log.warn(
       {
         projectId: input.projectId,
@@ -1273,43 +1308,43 @@ export function createTask(input: {
   db.transaction((tx) => {
     tx.insert(tasks)
       .values({
-      id,
-      projectId: input.projectId,
-      title: input.title,
-      description: input.description,
-      attachments: JSON.stringify(input.attachments ?? []),
-      priority: input.priority,
-      autoMode: input.autoMode,
-      executionOwner,
-      ownershipRevision: 0,
-      isFix: input.isFix,
-      plannerMode: input.plannerMode,
-      planPath: resolvedPlanPath,
-      planDocs: input.planDocs,
-      planTests: input.planTests,
-      skipReview: input.skipReview,
-      useSubagents: input.useSubagents,
-      runPlanImprove: input.runPlanImprove,
-      runPostVerify: input.runPostVerify,
-      autoQa: input.autoQa,
-      maxReviewIterations: input.maxReviewIterations,
-      paused: input.paused,
-      runtimeProfileId: input.runtimeProfileId ?? null,
-      modelOverride: input.modelOverride ?? null,
-      runtimeOptionsJson:
-        input.runtimeOptions === undefined ? null : JSON.stringify(input.runtimeOptions),
-      roadmapAlias: input.roadmapAlias ?? null,
-      tags: JSON.stringify(input.tags ?? []),
-      scheduledAt: input.scheduledAt ?? null,
-      reworkRequested: false,
-      manualReviewRequired: false,
-      status: "backlog",
-      position,
-      lastHeartbeatAt: now,
-      createdAt: now,
-      updatedAt: now,
-    })
-    .run();
+        id,
+        projectId: input.projectId,
+        title: input.title,
+        description: input.description,
+        attachments: JSON.stringify(input.attachments ?? []),
+        priority: input.priority,
+        autoMode: input.autoMode,
+        executionOwner,
+        ownershipRevision: 0,
+        isFix: input.isFix,
+        plannerMode: input.plannerMode,
+        planPath: resolvedPlanPath,
+        planDocs: input.planDocs,
+        planTests: input.planTests,
+        skipReview: input.skipReview,
+        useSubagents: input.useSubagents,
+        runPlanImprove: input.runPlanImprove,
+        runPostVerify: input.runPostVerify,
+        autoQa: input.autoQa,
+        maxReviewIterations: input.maxReviewIterations,
+        paused: input.paused,
+        runtimeProfileId: input.runtimeProfileId ?? null,
+        modelOverride: input.modelOverride ?? null,
+        runtimeOptionsJson:
+          input.runtimeOptions === undefined ? null : JSON.stringify(input.runtimeOptions),
+        roadmapAlias: input.roadmapAlias ?? null,
+        tags: JSON.stringify(input.tags ?? []),
+        scheduledAt: input.scheduledAt ?? null,
+        reworkRequested: false,
+        manualReviewRequired: false,
+        status: "backlog",
+        position,
+        lastHeartbeatAt: now,
+        createdAt: now,
+        updatedAt: now,
+      })
+      .run();
     if (executionOwner === "human" && assignees.length > 0) {
       tx.insert(taskAssignments)
         .values(
@@ -1378,6 +1413,27 @@ export function updateTask(id: string, fields: TaskFieldsUpdate): TaskRow | unde
     assigneeIds?: unknown;
   };
   const patch: TaskFieldsPatch = { ...rest, updatedAt: new Date().toISOString() };
+  const materialTriageEdit = ["title", "description", "priority", "tags", "isFix"].some((field) =>
+    Object.prototype.hasOwnProperty.call(fields, field),
+  );
+  if (materialTriageEdit) {
+    const current = findTaskById(id);
+    const project = current ? findProjectById(current.projectId) : undefined;
+    if (current?.status === "backlog" && project?.parallelEnabled && project.autoQueueMode) {
+      patch.paused = true;
+      patch.triageDisposition = "pending";
+      patch.triageReason = null;
+      patch.triageConfidence = null;
+      patch.triageEvidenceJson = "[]";
+      patch.readinessContractJson = null;
+      patch.canonicalTaskId = null;
+      patch.dependencyTaskIdsJson = "[]";
+      patch.predictedFileScopeJson = "[]";
+      patch.decisionGroupId = null;
+      patch.triagedAt = null;
+      patch.triageInputRevision = current.triageInputRevision + 1;
+    }
+  }
   if (attachments !== undefined) {
     patch.attachments = JSON.stringify(attachments);
   }
@@ -1388,8 +1444,7 @@ export function updateTask(id: string, fields: TaskFieldsUpdate): TaskRow | unde
     patch.runtimeOptionsJson = runtimeOptions === null ? null : JSON.stringify(runtimeOptions);
   }
   if (autoReviewState !== undefined) {
-    patch.autoReviewStateJson =
-      autoReviewState === null ? null : JSON.stringify(autoReviewState);
+    patch.autoReviewStateJson = autoReviewState === null ? null : JSON.stringify(autoReviewState);
   }
   if (fields.runtimeProfileId !== undefined || fields.modelOverride !== undefined) {
     log.debug(
@@ -1417,13 +1472,7 @@ export function tryStartQaRun(id: string): boolean {
   const result = getDb()
     .update(tasks)
     .set({ qaStatus: "running", updatedAt: new Date().toISOString() })
-    .where(
-      and(
-        eq(tasks.id, id),
-        eq(tasks.executionOwner, "ai"),
-        ne(tasks.qaStatus, "running"),
-      ),
-    )
+    .where(and(eq(tasks.id, id), eq(tasks.executionOwner, "ai"), ne(tasks.qaStatus, "running")))
     .run();
   return result.changes > 0;
 }
@@ -1466,8 +1515,7 @@ export function setTaskFields(id: string, fields: TaskFieldsPatch): void {
   };
   const patch: Partial<TaskRow> & { autoReviewStateJson?: string | null } = { ...rest };
   if (autoReviewState !== undefined) {
-    patch.autoReviewStateJson =
-      autoReviewState === null ? null : JSON.stringify(autoReviewState);
+    patch.autoReviewStateJson = autoReviewState === null ? null : JSON.stringify(autoReviewState);
   }
   if (Object.keys(patch).length === 0) {
     log.warn({ taskId: id }, "Ignored task field update with no mutable fields");
@@ -1571,16 +1619,14 @@ export function updateTaskComment(
     sets.attachments = JSON.stringify(patch.attachments);
   }
   if (Object.keys(sets).length === 0) return findHydratedTaskComment(commentId);
-  getDb()
-    .update(taskComments)
-    .set(sets)
-    .where(eq(taskComments.id, commentId))
-    .run();
+  getDb().update(taskComments).set(sets).where(eq(taskComments.id, commentId)).run();
   return findHydratedTaskComment(commentId);
 }
 
 export function getLatestHumanComment(taskId: string): HydratedCommentRow | undefined {
-  return listTaskComments(taskId).filter((comment) => comment.author === "human").at(-1);
+  return listTaskComments(taskId)
+    .filter((comment) => comment.author === "human")
+    .at(-1);
 }
 
 export function getLatestReworkComment(taskId: string): HydratedCommentRow | undefined {
@@ -1610,8 +1656,7 @@ function ensureAppSettingsRow(): AppSettingsRow {
 
   const now = new Date().toISOString();
   log.debug({ appSettingsId: APP_SETTINGS_ID }, "Seeding missing singleton app settings row");
-  db
-    .insert(appSettings)
+  db.insert(appSettings)
     .values({
       id: APP_SETTINGS_ID,
       createdAt: now,
@@ -1659,11 +1704,7 @@ export function updateAppSettings(input: UpdateAppSettingsInput): AppSettingsRow
     "Updating app settings runtime defaults",
   );
 
-  getDb()
-    .update(appSettings)
-    .set(patch)
-    .where(eq(appSettings.id, APP_SETTINGS_ID))
-    .run();
+  getDb().update(appSettings).set(patch).where(eq(appSettings.id, APP_SETTINGS_ID)).run();
 
   return ensureAppSettingsRow();
 }
@@ -1995,11 +2036,7 @@ export function updateProject(
     },
     "Updating project runtime defaults",
   );
-  getDb()
-    .update(projects)
-    .set(patch)
-    .where(eq(projects.id, id))
-    .run();
+  getDb().update(projects).set(patch).where(eq(projects.id, id)).run();
   return findProjectById(id);
 }
 
@@ -2028,10 +2065,7 @@ export function updateProjectOrganization(
   );
   getDb().update(projects).set(patch).where(eq(projects.id, id)).run();
   const updated = findProjectById(id);
-  log.debug(
-    { projectId: id, updated: updated != null },
-    "[FIX:147] Project organization updated",
-  );
+  log.debug({ projectId: id, updated: updated != null }, "[FIX:147] Project organization updated");
   return updated;
 }
 
@@ -2168,14 +2202,13 @@ export function claimTask(taskId: string, coordinatorId: string, lockDurationMs:
   const result = getDb()
     .update(tasks)
     .set({ lockedBy: coordinatorId, lockedUntil })
-    .where(and(
-      eq(tasks.id, taskId),
-      eq(tasks.executionOwner, "ai"),
-      or(
-        sql`${tasks.lockedBy} IS NULL`,
-        lte(tasks.lockedUntil, nowIso),
+    .where(
+      and(
+        eq(tasks.id, taskId),
+        eq(tasks.executionOwner, "ai"),
+        or(sql`${tasks.lockedBy} IS NULL`, lte(tasks.lockedUntil, nowIso)),
       ),
-    ))
+    )
     .run();
 
   return result.changes > 0;
@@ -2471,18 +2504,24 @@ export function hasActiveLockedTaskForProject(projectId: string): boolean {
   const row = getDb()
     .select({ cnt: count() })
     .from(tasks)
-    .where(and(
-      eq(tasks.projectId, projectId),
-      eq(tasks.executionOwner, "ai"),
-      isNotNull(tasks.lockedBy),
-      gt(tasks.lockedUntil, nowIso),
-    ))
+    .where(
+      and(
+        eq(tasks.projectId, projectId),
+        eq(tasks.executionOwner, "ai"),
+        isNotNull(tasks.lockedBy),
+        gt(tasks.lockedUntil, nowIso),
+      ),
+    )
     .get();
   return (row?.cnt ?? 0) > 0;
 }
 
 /** Extend lock expiry for a task owned by this coordinator. */
-export function renewTaskClaim(taskId: string, coordinatorId: string, lockDurationMs: number): void {
+export function renewTaskClaim(
+  taskId: string,
+  coordinatorId: string,
+  lockDurationMs: number,
+): void {
   const lockedUntil = new Date(Date.now() + lockDurationMs).toISOString();
   getDb()
     .update(tasks)
@@ -2513,23 +2552,25 @@ export function releaseStaleTaskClaims(): number {
   const result = getDb()
     .update(tasks)
     .set({ lockedBy: null, lockedUntil: null })
-    .where(and(
-      isNotNull(tasks.lockedBy),
-      or(
-        // Lock TTL expired
-        lte(tasks.lockedUntil, nowIso),
-        // Process died: heartbeat stale, task still in-progress, and not freshly claimed
-        and(
-          inArray(tasks.status, ["planning", "improve", "implementing", "review", "verify"]),
-          // Ensure task was claimed at least 5 min ago (avoid race with fresh claims)
-          lte(tasks.updatedAt, heartbeatDeadline),
-          or(
-            sql`${tasks.lastHeartbeatAt} IS NULL`,
-            lte(tasks.lastHeartbeatAt, heartbeatDeadline),
+    .where(
+      and(
+        isNotNull(tasks.lockedBy),
+        or(
+          // Lock TTL expired
+          lte(tasks.lockedUntil, nowIso),
+          // Process died: heartbeat stale, task still in-progress, and not freshly claimed
+          and(
+            inArray(tasks.status, ["planning", "improve", "implementing", "review", "verify"]),
+            // Ensure task was claimed at least 5 min ago (avoid race with fresh claims)
+            lte(tasks.updatedAt, heartbeatDeadline),
+            or(
+              sql`${tasks.lastHeartbeatAt} IS NULL`,
+              lte(tasks.lastHeartbeatAt, heartbeatDeadline),
+            ),
           ),
         ),
       ),
-    ))
+    )
     .run();
   return result.changes;
 }
@@ -2586,11 +2627,7 @@ export function clearScheduledAt(taskId: string): void {
 export function updateScheduledAt(taskId: string, scheduledAt: string | null): void {
   log.debug({ taskId, scheduledAt }, "Updating scheduledAt");
   const nowIso = new Date().toISOString();
-  getDb()
-    .update(tasks)
-    .set({ scheduledAt, updatedAt: nowIso })
-    .where(eq(tasks.id, taskId))
-    .run();
+  getDb().update(tasks).set({ scheduledAt, updatedAt: nowIso }).where(eq(tasks.id, taskId)).run();
 }
 
 /** Read the auto-queue flag for a project. Returns false for unknown projects. */
@@ -2635,10 +2672,7 @@ export function nextBacklogTaskByPosition(projectId: string): TaskRow | undefine
         eq(tasks.status, "backlog"),
         eq(tasks.executionOwner, "ai"),
         eq(tasks.paused, false),
-        or(
-          isNull(tasks.scheduledAt),
-          lte(tasks.scheduledAt, nowIso),
-        ),
+        or(isNull(tasks.scheduledAt), lte(tasks.scheduledAt, nowIso)),
       ),
     )
     .orderBy(asc(tasks.position), asc(tasks.createdAt), asc(tasks.id))
@@ -2657,10 +2691,7 @@ export function listStaleInProgressTasks(): TaskRow[] {
         eq(tasks.executionOwner, "ai"),
         eq(tasks.paused, false),
         // Skip tasks with active (non-expired) locks — they're being processed
-        or(
-          sql`${tasks.lockedBy} IS NULL`,
-          lte(tasks.lockedUntil, nowIso),
-        ),
+        or(sql`${tasks.lockedBy} IS NULL`, lte(tasks.lockedUntil, nowIso)),
       ),
     )
     .all();
@@ -2734,9 +2765,7 @@ export function saveTaskActiveRuntimeSelection(
   });
 }
 
-export function getTaskActiveRuntimeSelection(
-  taskId: string,
-): TaskActiveRuntimeSelection | null {
+export function getTaskActiveRuntimeSelection(taskId: string): TaskActiveRuntimeSelection | null {
   const task = findTaskById(taskId);
   if (!task?.activeRuntimeSelectionJson) return null;
 
@@ -3004,12 +3033,7 @@ export function searchTasks(
 ): HydratedTaskRow[] {
   const db = getDb();
   const pattern = `%${query}%`;
-  const conditions = [
-    or(
-      like(tasks.title, pattern),
-      like(tasks.description, pattern),
-    ),
-  ];
+  const conditions = [or(like(tasks.title, pattern), like(tasks.description, pattern))];
   if (projectId) {
     conditions.push(eq(tasks.projectId, projectId));
   }
@@ -3061,14 +3085,8 @@ function runtimeWarmupScopeConditions(input: RuntimeWarmupScopeInput) {
   ];
 }
 
-export function findRuntimeWarmupSessionById(
-  id: string,
-): RuntimeWarmupSessionRow | undefined {
-  return getDb()
-    .select()
-    .from(runtimeWarmupSessions)
-    .where(eq(runtimeWarmupSessions.id, id))
-    .get();
+export function findRuntimeWarmupSessionById(id: string): RuntimeWarmupSessionRow | undefined {
+  return getDb().select().from(runtimeWarmupSessions).where(eq(runtimeWarmupSessions.id, id)).get();
 }
 
 export function createRuntimeWarmupSession(
@@ -3183,9 +3201,7 @@ export function clearActiveRuntimeWarmupSessions(
   return result.changes;
 }
 
-export function expireStaleRuntimeWarmupSessions(
-  nowIso = new Date().toISOString(),
-): number {
+export function expireStaleRuntimeWarmupSessions(nowIso = new Date().toISOString()): number {
   const result = getDb()
     .update(runtimeWarmupSessions)
     .set({ status: "expired", updatedAt: nowIso })
@@ -3313,15 +3329,19 @@ export function getRuntimeProfileResponseById(id: string): RuntimeProfile | unde
   return toRuntimeProfileResponse(row, usageState);
 }
 
-export function listRuntimeProfiles(input: {
-  projectId?: string;
-  includeGlobal?: boolean;
-  enabledOnly?: boolean;
-} = {}): RuntimeProfileRow[] {
+export function listRuntimeProfiles(
+  input: {
+    projectId?: string;
+    includeGlobal?: boolean;
+    enabledOnly?: boolean;
+  } = {},
+): RuntimeProfileRow[] {
   const conditions = [];
   if (input.projectId) {
     if (input.includeGlobal) {
-      conditions.push(or(eq(runtimeProfiles.projectId, input.projectId), isNull(runtimeProfiles.projectId)));
+      conditions.push(
+        or(eq(runtimeProfiles.projectId, input.projectId), isNull(runtimeProfiles.projectId)),
+      );
     } else {
       conditions.push(eq(runtimeProfiles.projectId, input.projectId));
     }
@@ -3347,11 +3367,13 @@ export function listRuntimeProfiles(input: {
     .all();
 }
 
-export function listRuntimeProfileResponses(input: {
-  projectId?: string;
-  includeGlobal?: boolean;
-  enabledOnly?: boolean;
-} = {}): RuntimeProfile[] {
+export function listRuntimeProfileResponses(
+  input: {
+    projectId?: string;
+    includeGlobal?: boolean;
+    enabledOnly?: boolean;
+  } = {},
+): RuntimeProfile[] {
   const rows = listRuntimeProfiles(input);
   const usageByProfileId = findLatestRuntimeProfileUsageByIds(rows.map((row) => row.id));
   return rows.map((row) => toRuntimeProfileResponse(row, usageByProfileId.get(row.id) ?? null));
@@ -3373,7 +3395,9 @@ function getProjectRuntimeProfileId(
   return project?.defaultTaskRuntimeProfileId ?? null;
 }
 
-export function createRuntimeProfile(input: CreateRuntimeProfileInput): RuntimeProfileRow | undefined {
+export function createRuntimeProfile(
+  input: CreateRuntimeProfileInput,
+): RuntimeProfileRow | undefined {
   const id = crypto.randomUUID();
   const now = new Date().toISOString();
   log.debug(
@@ -3503,7 +3527,10 @@ export function isRuntimeProfileVisibleToProject(input: {
   runtimeProfileId: string | null;
 }): boolean {
   if (input.runtimeProfileId == null) {
-    log.debug({ projectId: input.projectId, runtimeProfileId: null }, "Null runtime profile is visible");
+    log.debug(
+      { projectId: input.projectId, runtimeProfileId: null },
+      "Null runtime profile is visible",
+    );
     return true;
   }
 
@@ -3557,10 +3584,14 @@ export function updateProjectRuntimeDefaults(
 ): ProjectRow | undefined {
   log.debug({ projectId, ...input }, "Updating project runtime default profiles");
   const patch: Record<string, unknown> = { updatedAt: new Date().toISOString() };
-  if (input.defaultTaskRuntimeProfileId !== undefined) patch.defaultTaskRuntimeProfileId = input.defaultTaskRuntimeProfileId;
-  if (input.defaultPlanRuntimeProfileId !== undefined) patch.defaultPlanRuntimeProfileId = input.defaultPlanRuntimeProfileId;
-  if (input.defaultReviewRuntimeProfileId !== undefined) patch.defaultReviewRuntimeProfileId = input.defaultReviewRuntimeProfileId;
-  if (input.defaultChatRuntimeProfileId !== undefined) patch.defaultChatRuntimeProfileId = input.defaultChatRuntimeProfileId;
+  if (input.defaultTaskRuntimeProfileId !== undefined)
+    patch.defaultTaskRuntimeProfileId = input.defaultTaskRuntimeProfileId;
+  if (input.defaultPlanRuntimeProfileId !== undefined)
+    patch.defaultPlanRuntimeProfileId = input.defaultPlanRuntimeProfileId;
+  if (input.defaultReviewRuntimeProfileId !== undefined)
+    patch.defaultReviewRuntimeProfileId = input.defaultReviewRuntimeProfileId;
+  if (input.defaultChatRuntimeProfileId !== undefined)
+    patch.defaultChatRuntimeProfileId = input.defaultChatRuntimeProfileId;
   getDb().update(projects).set(patch).where(eq(projects.id, projectId)).run();
   return findProjectById(projectId);
 }
@@ -3903,10 +3934,7 @@ export function resolveEffectiveRuntimeProfilesForTasks(
 
       results.set(task.id, {
         source: candidate.source,
-        profile: toRuntimeProfileResponse(
-          profile,
-          usageByProfileId.get(profile.id) ?? null,
-        ),
+        profile: toRuntimeProfileResponse(profile, usageByProfileId.get(profile.id) ?? null),
         taskRuntimeProfileId,
         projectRuntimeProfileId,
         systemRuntimeProfileId,
@@ -4562,9 +4590,7 @@ export function pruneStaleCodexSessionIndexRows(input: {
   };
 }
 
-export function listCodexLimitHeadScopesByFilePaths(
-  filePaths: string[],
-): CodexLimitHeadScopeRow[] {
+export function listCodexLimitHeadScopesByFilePaths(filePaths: string[]): CodexLimitHeadScopeRow[] {
   if (filePaths.length === 0) {
     return [];
   }
@@ -4873,18 +4899,28 @@ export function listCodexSessionsByProjectRoot(input: {
   const limit = sanitizeCodexCount(input.limit, 20);
   const projectRoot = normalizeCodexProjectRoot(input.projectRoot);
   const whereClause =
-    projectRoot == null ? isNull(codexSessions.projectRoot) : eq(codexSessions.projectRoot, projectRoot);
+    projectRoot == null
+      ? isNull(codexSessions.projectRoot)
+      : eq(codexSessions.projectRoot, projectRoot);
 
   const rows = getDb()
     .select()
     .from(codexSessions)
     .where(whereClause)
-    .orderBy(desc(codexSessions.sourceUpdatedAt), desc(codexSessions.mtimeMs), desc(codexSessions.updatedAt))
+    .orderBy(
+      desc(codexSessions.sourceUpdatedAt),
+      desc(codexSessions.mtimeMs),
+      desc(codexSessions.updatedAt),
+    )
     .limit(limit)
     .all();
 
   log.debug(
-    { scope: projectRoot == null ? "global" : "project", requestedLimit: limit, returnedCount: rows.length },
+    {
+      scope: projectRoot == null ? "global" : "project",
+      requestedLimit: limit,
+      returnedCount: rows.length,
+    },
     "Listed codex indexed sessions for project scope",
   );
   return rows;
@@ -4897,7 +4933,10 @@ export function findCodexSessionFilePathBySessionId(sessionId: string): string |
     .where(eq(codexSessions.sessionId, sessionId))
     .get();
   if (sessionRow?.filePath) {
-    log.debug({ sessionId, source: "codex_sessions", hit: true }, "Resolved codex session file path");
+    log.debug(
+      { sessionId, source: "codex_sessions", hit: true },
+      "Resolved codex session file path",
+    );
     return sessionRow.filePath;
   }
 

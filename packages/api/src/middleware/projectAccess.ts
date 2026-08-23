@@ -58,7 +58,9 @@ export function projectScopeAuthorization(): MiddlewareHandler<ParticipantApiEnv
     const unsafe = c.req.method !== "GET" && c.req.method !== "HEAD" && c.req.method !== "OPTIONS";
     if (unsafe) {
       const minimumRole: ProjectRole =
-        c.req.path.includes("/intake/") || /\/tasks\/[^/]+\/comments$/.test(c.req.path)
+        c.req.path.includes("/intake/") ||
+        c.req.path.includes("/triage/decisions/") ||
+        /\/tasks\/[^/]+\/comments$/.test(c.req.path)
           ? "product"
           : c.req.path.startsWith("/tasks/")
             ? "engineer"

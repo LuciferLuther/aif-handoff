@@ -4,7 +4,14 @@ import { eq } from "drizzle-orm";
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { appSettings, projects, runtimeProfiles, taskComments, tasks } from "@aif/shared";
+import {
+  appSettings,
+  projects,
+  runtimeProfiles,
+  taskComments,
+  taskIntakeSources,
+  tasks,
+} from "@aif/shared";
 import { createTestDb } from "@aif/shared/server";
 
 // Mock the shared db module to use test db
@@ -657,6 +664,49 @@ describe("tasks API", () => {
       expect(res.status).toBe(201);
       const body = await res.json();
       expect(body.paused).toBe(false);
+    });
+
+    it("parks UI-created work for holistic triage in a parallel auto-queue project", async () => {
+      testDb.current
+        .insert(projects)
+        .values({
+          id: "autonomous-project",
+          name: "Autonomous",
+          rootPath: "/tmp/autonomous-project",
+          parallelEnabled: true,
+          autoQueueMode: true,
+        })
+        .run();
+
+      const res = await app.request("/tasks", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          title: "UI request",
+          description: "Take this request through production.",
+          projectId: "autonomous-project",
+        }),
+      });
+
+      expect(res.status).toBe(201);
+      const body = await res.json();
+      expect(body).toMatchObject({
+        paused: true,
+        triageDisposition: "pending",
+        autoMode: true,
+        executionOwner: "ai",
+        plannerMode: "full",
+        runPlanImprove: true,
+        runPostVerify: true,
+        skipReview: false,
+      });
+      expect(
+        testDb.current
+          .select()
+          .from(taskIntakeSources)
+          .where(eq(taskIntakeSources.taskId, body.id))
+          .get(),
+      ).toMatchObject({ sourceNamespace: "ui", sourceType: "task" });
     });
 
     it("should reject empty title", async () => {
