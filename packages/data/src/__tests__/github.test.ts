@@ -99,7 +99,7 @@ describe("GitHub issue import", () => {
     expect(linked).toMatchObject({ taskId: imported.taskId, prNumber: 7, prState: "open" });
   });
 
-  it("creates a linked task in done when an open pull request already exists", () => {
+  it("keeps a linked pull request parked for orchestration", () => {
     const imported = importGitHubIssueTask({
       ...input,
       pullRequest: {
@@ -114,7 +114,7 @@ describe("GitHub issue import", () => {
       prUrl: "https://github.com/openai/example/pull/7",
       prState: "open",
     });
-    expect(testDb.current.select().from(tasks).get()?.status).toBe("done");
+    expect(testDb.current.select().from(tasks).get()).toMatchObject({ status: "backlog", paused: true });
   });
 
   it("pauses a task when its source issue disappears", () => {

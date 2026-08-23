@@ -1219,7 +1219,7 @@ chatRouter.delete("/sessions/:id", async (c) => {
     return c.json({ error: "Chat session not found" }, 404);
   }
   deleteChatSession(id);
-  broadcast({ type: "chat:session_deleted", payload: { id } });
+  broadcast({ type: "chat:session_deleted", payload: { id } }, existing.projectId);
   return c.body(null, 204);
 });
 

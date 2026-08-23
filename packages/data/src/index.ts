@@ -96,6 +96,8 @@ import { createAuditEventValues } from "./audit.js";
 
 export * from "./normalizeBacklogPositions.js";
 export * from "./github.js";
+export * from "./projectMemberships.js";
+export * from "./intake.js";
 export {
   appendAuditEvent,
   listAuditEvents,

@@ -826,6 +826,82 @@ The normalized `runtimeLimitSnapshot` object is shared across runtime-profile, t
 
 ---
 
+## Project Intake and Roles
+
+### Create Parked Intake
+
+```text
+POST /projects/:projectId/intake/:sourceSystem
+```
+
+`sourceSystem` is `aif`, `codex`, or `claude`. The server derives the source namespace
+and account scope from the authenticated route and participant. Request content cannot
+choose either value. Project administrators, engineers, and product members may create
+intake; viewers and anonymous callers receive `403` or `401`.
+
+Every accepted request creates an AI-owned, full-planning Backlog task with Improve,
+Verify, and Review enabled and `paused=true`. Repeating the same stable source ID inside
+the same project, source system, and participant account returns the existing task.
+
+```json
+{
+  "sourceType": "chat_handoff",
+  "sourceId": "thread-123",
+  "sourceUrl": "https://example.test/thread/123",
+  "title": "Fix export authentication",
+  "selectedContextSummary": "The selected agreed handoff only.",
+  "goal": "Authenticated exports complete.",
+  "constraints": "Do not weaken route protection.",
+  "expectedProof": "Anonymous denial and authenticated export tests pass."
+}
+```
+
+The response is `201` with `{ "created": true, "task": ... }`, or `200` with
+`created=false` when the scoped source already exists.
+
+GitHub issue and pull-request intake must also include `sourceId`,
+`repositoryOwner`, and `repositoryName`. Pull requests additionally require the positive
+integer `pullRequestNumber`. These immutable fields are stored with the parked card so a
+later stage can verify and resume the exact pull request instead of rebuilding it.
+
+```json
+{
+  "sourceType": "github_pull_request",
+  "sourceId": "pull:1345",
+  "sourceUrl": "https://github.com/wonderful/kerry-iq/pull/1345",
+  "title": "Open pull request 1345",
+  "repositoryOwner": "wonderful",
+  "repositoryName": "kerry-iq",
+  "pullRequestNumber": 1345
+}
+```
+
+### Manage Project Memberships
+
+```text
+GET /projects/:projectId/memberships
+PUT /projects/:projectId/memberships/:participantId
+```
+
+Both endpoints require the `project_admin` project role. `PUT` accepts
+`project_admin`, `engineer`, `product`, or `viewer`. The final project administrator
+cannot be demoted.
+
+Project roles are enforced on the server:
+
+| Role            | Access in this release                                                       |
+| --------------- | ---------------------------------------------------------------------------- |
+| `viewer`        | View project delivery data.                                                  |
+| `product`       | Viewer access plus parked intake and task comments.                          |
+| `engineer`      | Product access plus direct task engineering actions.                         |
+| `project_admin` | Engineer access plus project settings, integrations, and membership changes. |
+
+When Participants Mode is enabled, project and task list responses include only projects
+where the current participant has a membership. Internal service authentication remains
+separate from participant roles.
+
+---
+
 ## Tasks
 
 ### List Tasks

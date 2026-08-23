@@ -12,8 +12,15 @@ vi.mock("@aif/shared/server", async (importOriginal) => {
 const { githubRouter } = await import("../routes/github.js");
 const { GitHubApiError, GitHubClient, issueIsEligible, toGitHubErrorResponse } =
   await import("../services/github.js");
-const { deleteTask, findGitHubIssue, findTaskById, importGitHubIssueTask, upsertGitHubRepository } =
-  await import("@aif/data");
+const {
+  deleteTask,
+  findGitHubIssue,
+  findTaskById,
+  findTaskIntakeSource,
+  importGitHubIssueTask,
+  listTasks,
+  upsertGitHubRepository,
+} = await import("@aif/data");
 
 function jsonResponse(value: unknown, init: ResponseInit = {}): Response {
   return new Response(JSON.stringify(value), {
@@ -156,6 +163,7 @@ describe("GitHub project routes", () => {
           owner: { login: "owner" },
         }),
       )
+      .mockResolvedValueOnce(jsonResponse([]))
       .mockResolvedValueOnce(jsonResponse([]));
     vi.stubGlobal("fetch", fetchMock);
     const app = new Hono();
@@ -187,6 +195,59 @@ describe("GitHub project routes", () => {
     expect(await synced.json()).toMatchObject({ imported: 0, updated: 0, skipped: 0 });
   });
 
+  it("parks open pull requests even when the repository has no issues", async () => {
+    upsertGitHubRepository({
+      projectId: "project-1",
+      owner: "owner",
+      name: "repo",
+      htmlUrl: "https://github.com/owner/repo",
+      defaultBranch: "main",
+      tokenEnvVar: "GITHUB_TEST_TOKEN",
+      eligibility: { labels: [], assignee: null, milestone: null },
+      enabled: true,
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi
+        .fn()
+        .mockResolvedValueOnce(jsonResponse([]))
+        .mockResolvedValueOnce(
+          jsonResponse([
+            {
+              number: 42,
+              html_url: "https://github.com/owner/repo/pull/42",
+              state: "open",
+              merged_at: null,
+              title: "Keep this PR parked",
+              body: "Ready for the queue",
+              user: { login: "engineer" },
+              head: { sha: "0123456789abcdef" },
+            },
+          ]),
+        ),
+    );
+    const app = new Hono();
+    app.route("/projects", githubRouter);
+
+    const response = await app.request("/projects/project-1/github/sync", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: "{}",
+    });
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ imported: 1, updated: 0, skipped: 0 });
+    const task = listTasks("project-1").find((item) => item.title === "Keep this PR parked");
+    expect(task).toMatchObject({ status: "backlog", paused: true, executionOwner: "ai" });
+    expect(findTaskIntakeSource(task!.id)).toMatchObject({
+      sourceType: "github_pull_request",
+      sourceId: "pull:42",
+      repositoryOwner: "owner",
+      repositoryName: "repo",
+      pullRequestNumber: 42,
+    });
+  });
+
   it("rejects a connection when its credential environment variable is absent", async () => {
     vi.stubEnv("GITHUB_MISSING_TOKEN", "");
     const app = new Hono();
@@ -204,7 +265,7 @@ describe("GitHub project routes", () => {
     {
       caseName: "has no requested changes",
       reviews: [],
-      expectedStatus: "done",
+      expectedStatus: "backlog",
       expectedReviewState: "pending",
     },
     {
@@ -217,7 +278,7 @@ describe("GitHub project routes", () => {
           submitted_at: "2026-08-08T01:00:00Z",
         },
       ],
-      expectedStatus: "implementing",
+      expectedStatus: "backlog",
       expectedReviewState: "changes_requested",
     },
   ] as const)(
@@ -406,7 +467,7 @@ describe("GitHub project routes", () => {
     const linked = findGitHubIssue("project-1", 154);
     expect(linked).toMatchObject({ prNumber: 200, prState: "open" });
     expect(linked?.taskId).toBe(open.taskId);
-    expect(findTaskById(open.taskId)?.status).toBe("done");
+    expect(findTaskById(open.taskId)).toMatchObject({ status: "backlog", paused: true });
   });
 
   it("creates one pull request and reuses it on repeated publication", async () => {

@@ -30,8 +30,13 @@ vi.mock("@aif/shared/server", async (importOriginal) => {
   };
 });
 
-const { createParticipant, createParticipantSession, revokeParticipantSession } =
-  await import("@aif/data");
+const {
+  createParticipant,
+  createParticipantSession,
+  createProject,
+  revokeParticipantSession,
+  setProjectMembership,
+} = await import("@aif/data");
 const { broadcast, closeAllWebSocketClients, getConnectedWebSocketClientCount, setupWebSocket } =
   await import("../ws.js");
 const { startServer } = await import("../serverBootstrap.js");
@@ -191,6 +196,22 @@ describe("Participants Mode WebSocket authentication", () => {
 
         const observerMessage = vi.fn();
         observerWebSocket.on("message", observerMessage);
+        const project = createProject({ name: "Member project", rootPath: "/tmp/ws-project" });
+        expect(project).toBeDefined();
+        if (!project) return;
+        setProjectMembership({
+          projectId: project.id,
+          participantId: participant.participant.id,
+          role: "engineer",
+        });
+        const projectMessage = waitForMessage(webSocket);
+        broadcast({ type: "project:created", payload: project });
+        expect(await projectMessage).toMatchObject({
+          type: "project:created",
+          payload: { id: project.id },
+        });
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        expect(observerMessage).not.toHaveBeenCalled();
 
         const closed = new Promise<void>((resolve) => {
           webSocket.once("close", () => resolve());

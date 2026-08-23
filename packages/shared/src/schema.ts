@@ -1,10 +1,13 @@
-import { sqliteTable, text, integer, real, primaryKey } from "drizzle-orm/sqlite-core";
+import { sqliteTable, text, integer, real, primaryKey, uniqueIndex } from "drizzle-orm/sqlite-core";
 import { sql } from "drizzle-orm";
 import type {
   AuditActorKind,
   AutoQueueCommitStatus,
   ExecutionOwner,
   ParticipantRole,
+  ProjectRole,
+  IntakePrincipalKind,
+  IntakeSourceType,
   TaskStatus,
 } from "./types.js";
 
@@ -100,6 +103,29 @@ export const participantSessions = sqliteTable("participant_sessions", {
 export type ParticipantSessionRow = typeof participantSessions.$inferSelect;
 export type NewParticipantSessionRow = typeof participantSessions.$inferInsert;
 
+export const projectMemberships = sqliteTable(
+  "project_memberships",
+  {
+    projectId: text("project_id")
+      .notNull()
+      .references(() => projects.id, { onDelete: "cascade" }),
+    participantId: text("participant_id")
+      .notNull()
+      .references(() => participants.id, { onDelete: "cascade" }),
+    role: text("role").$type<ProjectRole>().notNull(),
+    createdAt: text("created_at")
+      .notNull()
+      .default(sql`(strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))`),
+    updatedAt: text("updated_at")
+      .notNull()
+      .default(sql`(strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))`),
+  },
+  (table) => [primaryKey({ columns: [table.projectId, table.participantId] })],
+);
+
+export type ProjectMembershipRow = typeof projectMemberships.$inferSelect;
+export type NewProjectMembershipRow = typeof projectMemberships.$inferInsert;
+
 export const tasks = sqliteTable("tasks", {
   id: text("id")
     .primaryKey()
@@ -183,6 +209,45 @@ export const tasks = sqliteTable("tasks", {
 
 export type TaskRow = typeof tasks.$inferSelect;
 export type NewTaskRow = typeof tasks.$inferInsert;
+
+export const taskIntakeSources = sqliteTable(
+  "task_intake_sources",
+  {
+    taskId: text("task_id")
+      .primaryKey()
+      .references(() => tasks.id, { onDelete: "cascade" }),
+    projectId: text("project_id")
+      .notNull()
+      .references(() => projects.id, { onDelete: "cascade" }),
+    sourceType: text("source_type").$type<IntakeSourceType>().notNull(),
+    sourceNamespace: text("source_namespace").notNull(),
+    accountScope: text("account_scope").notNull(),
+    sourceId: text("source_id").notNull(),
+    sourceUrl: text("source_url"),
+    repositoryOwner: text("repository_owner"),
+    repositoryName: text("repository_name"),
+    pullRequestNumber: integer("pull_request_number"),
+    submissionPrincipalKind: text("submission_principal_kind")
+      .$type<IntakePrincipalKind>()
+      .notNull(),
+    submissionPrincipalId: text("submission_principal_id").notNull(),
+    sourceAuthorJson: text("source_author_json"),
+    createdAt: text("created_at")
+      .notNull()
+      .default(sql`(strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))`),
+  },
+  (table) => [
+    uniqueIndex("idx_task_intake_source_identity").on(
+      table.projectId,
+      table.accountScope,
+      table.sourceNamespace,
+      table.sourceId,
+    ),
+  ],
+);
+
+export type TaskIntakeSourceRow = typeof taskIntakeSources.$inferSelect;
+export type NewTaskIntakeSourceRow = typeof taskIntakeSources.$inferInsert;
 
 export const taskComments = sqliteTable("task_comments", {
   id: text("id")

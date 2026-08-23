@@ -57,11 +57,13 @@ import {
   handoffTaskExecution,
   listTaskExecutorHistory,
   findGitHubIssueByTaskId,
+  findProjectMembership,
   type TaskRow,
   type TaskOwnershipFilters,
 } from "@aif/data";
 import { validateProjectScopedRuntimeProfileSelections } from "../services/runtimeProfileScope.js";
 import { getParticipantAuth, type ParticipantApiEnv } from "../middleware/participantAuth.js";
+import { hasProjectRole } from "../middleware/projectAccess.js";
 
 const log = logger("tasks-route");
 const QA_LOCK_DURATION_MS = Math.max(getEnv().AGENT_STAGE_RUN_TIMEOUT_MS, 60_000) + 5 * 60 * 1000;
@@ -324,7 +326,17 @@ tasksRouter.get("/", (c) => {
   // Legacy bare path: no projectId → return full Task[] across all projects.
   // Kept alive for merge-safety until dashboard consumers migrate to /overview.
   if (!projectId) {
-    const allTasks = listTasks(undefined, ownershipFilters.filters);
+    const auth = getEnv().PARTICIPANTS_MODE_ENABLED ? getParticipantAuth(c) : null;
+    const participantId = auth?.session?.participant.id;
+    const allTasks = listTasks(undefined, ownershipFilters.filters).filter(
+      (task) =>
+        auth === null ||
+        auth.mode === "disabled" ||
+        auth.mode === "internal" ||
+        auth.session?.participant.role === "admin" ||
+        (participantId !== undefined &&
+          findProjectMembership(task.projectId, participantId) !== null),
+    );
     const systemDefaultRuntimeProfileId = getAppDefaultRuntimeProfileId("task");
     const effectiveRuntimeByTaskId = resolveEffectiveRuntimeProfilesForTasks(allTasks, {
       mode: "task",
@@ -359,6 +371,15 @@ tasksRouter.get("/", (c) => {
 // POST /tasks — create
 tasksRouter.post("/", jsonValidator(createTaskSchema), async (c) => {
   const body = c.req.valid("json");
+  const projectAuth = getEnv().PARTICIPANTS_MODE_ENABLED ? getParticipantAuth(c) : null;
+  if (
+    projectAuth !== null &&
+    projectAuth.mode !== "disabled" &&
+    projectAuth.mode !== "internal" &&
+    !hasProjectRole(c, body.projectId, "engineer")
+  ) {
+    return c.json({ error: "Engineer project access required", code: "forbidden" }, 403);
+  }
   const actionContext = requestActionContext(c);
   const actor = actionContext.actor;
   if (

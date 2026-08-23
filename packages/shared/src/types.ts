@@ -17,6 +17,24 @@ export const PARTICIPANT_ROLES = ["admin", "member"] as const;
 
 export type ParticipantRole = (typeof PARTICIPANT_ROLES)[number];
 
+export const PROJECT_ROLES = ["project_admin", "engineer", "product", "viewer"] as const;
+
+export type ProjectRole = (typeof PROJECT_ROLES)[number];
+
+export const INTAKE_SOURCE_TYPES = [
+  "task",
+  "request",
+  "bug",
+  "goal",
+  "chat_handoff",
+  "github_issue",
+  "github_pull_request",
+] as const;
+
+export type IntakeSourceType = (typeof INTAKE_SOURCE_TYPES)[number];
+
+export type IntakePrincipalKind = "participant" | "connector";
+
 export const EXECUTION_OWNERS = ["ai", "human"] as const;
 
 export type ExecutionOwner = (typeof EXECUTION_OWNERS)[number];
@@ -209,6 +227,53 @@ export interface Participant extends ParticipantSummary {
   createdAt: string;
   updatedAt: string;
   deactivatedAt: string | null;
+}
+
+export interface ProjectMembership {
+  projectId: string;
+  participantId: string;
+  role: ProjectRole;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface IntakeSubmissionPrincipal {
+  kind: IntakePrincipalKind;
+  id: string;
+  displayName?: string | null;
+}
+
+export interface IntakeEnvelopeInput {
+  projectId: string;
+  sourceType: IntakeSourceType;
+  sourceId?: string;
+  sourceUrl?: string | null;
+  title: string;
+  selectedContextSummary?: string;
+  goal?: string;
+  constraints?: string;
+  expectedProof?: string;
+  repositoryOwner?: string | null;
+  repositoryName?: string | null;
+  pullRequestNumber?: number | null;
+  sourceAuthor?: Record<string, unknown> | null;
+}
+
+export interface TaskIntakeSource {
+  taskId: string;
+  projectId: string;
+  sourceType: IntakeSourceType;
+  sourceNamespace: string;
+  accountScope: string;
+  sourceId: string;
+  sourceUrl: string | null;
+  repositoryOwner: string | null;
+  repositoryName: string | null;
+  pullRequestNumber: number | null;
+  submissionPrincipalKind: IntakePrincipalKind;
+  submissionPrincipalId: string;
+  sourceAuthor: Record<string, unknown> | null;
+  createdAt: string;
 }
 
 export interface AuthSessionState {

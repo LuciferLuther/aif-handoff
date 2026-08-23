@@ -11,6 +11,7 @@ import { register as registerGetTask } from "./tools/getTask.js";
 import { register as registerSearchTasks } from "./tools/searchTasks.js";
 import { register as registerListProjects } from "./tools/listProjects.js";
 import { register as registerCreateTask } from "./tools/createTask.js";
+import { register as registerCreateIntake } from "./tools/createIntake.js";
 import { register as registerUpdateTask } from "./tools/updateTask.js";
 import { register as registerSyncStatus } from "./tools/syncStatus.js";
 import { register as registerPushPlan } from "./tools/pushPlan.js";
@@ -68,6 +69,7 @@ export function createMcpServer(context: ToolContext): McpServer {
 
   // Register write tools
   registerCreateTask(server, context);
+  registerCreateIntake(server, context);
   registerUpdateTask(server, context);
   registerSyncStatus(server, context);
   registerPushPlan(server, context);
