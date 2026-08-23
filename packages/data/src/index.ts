@@ -2521,13 +2521,21 @@ export function renewTaskClaim(
   taskId: string,
   coordinatorId: string,
   lockDurationMs: number,
-): void {
+): boolean {
+  const nowIso = new Date().toISOString();
   const lockedUntil = new Date(Date.now() + lockDurationMs).toISOString();
-  getDb()
+  const result = getDb()
     .update(tasks)
     .set({ lockedUntil })
-    .where(and(eq(tasks.id, taskId), eq(tasks.lockedBy, coordinatorId)))
+    .where(
+      and(
+        eq(tasks.id, taskId),
+        eq(tasks.lockedBy, coordinatorId),
+        gt(tasks.lockedUntil, nowIso),
+      ),
+    )
     .run();
+  return result.changes > 0;
 }
 
 /** Release a task claim after processing completes. */

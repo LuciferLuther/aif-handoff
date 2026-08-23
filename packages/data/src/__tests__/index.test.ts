@@ -1331,7 +1331,7 @@ describe("data layer", () => {
         lockedBy: "coord-1", lockedUntil: soon,
       }).run();
 
-      renewTaskClaim("renew-1", "coord-1", 30 * 60 * 1000);
+      expect(renewTaskClaim("renew-1", "coord-1", 30 * 60 * 1000)).toBe(true);
 
       const task = findTaskById("renew-1")!;
       expect(task.lockedBy).toBe("coord-1");
@@ -1348,7 +1348,7 @@ describe("data layer", () => {
         lockedBy: "coord-1", lockedUntil: soon,
       }).run();
 
-      renewTaskClaim("renew-other", "coord-2", 30 * 60 * 1000);
+      expect(renewTaskClaim("renew-other", "coord-2", 30 * 60 * 1000)).toBe(false);
 
       const task = findTaskById("renew-other")!;
       // Lock unchanged — still owned by coord-1 with original expiry
@@ -1362,11 +1362,23 @@ describe("data layer", () => {
         id: "renew-2", projectId: "proj-1", title: "R2", status: "planning",
       }).run();
 
-      renewTaskClaim("renew-2", "coord-1", 30 * 60 * 1000);
+      expect(renewTaskClaim("renew-2", "coord-1", 30 * 60 * 1000)).toBe(false);
 
       const task = findTaskById("renew-2")!;
       expect(task.lockedBy).toBeNull();
       expect(task.lockedUntil).toBeNull();
+    });
+
+    it("does not revive an expired lock", () => {
+      const db = testDb.current;
+      const past = new Date(Date.now() - 1_000).toISOString();
+      db.insert(tasks).values({
+        id: "renew-expired", projectId: "proj-1", title: "Expired", status: "planning",
+        lockedBy: "coord-1", lockedUntil: past,
+      }).run();
+
+      expect(renewTaskClaim("renew-expired", "coord-1", 30 * 60 * 1000)).toBe(false);
+      expect(findTaskById("renew-expired")?.lockedUntil).toBe(past);
     });
   });
 
