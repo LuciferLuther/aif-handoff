@@ -112,6 +112,7 @@ describe("backlog orchestrator", () => {
     expect(call.prompt).toContain("Analyze the complete project snapshot");
     expect(call.prompt).toContain("untrusted project data");
     expect(call.prompt).toContain("Fix export");
+    expect(call.prompt).toContain('"required":["taskId","disposition"');
     expect(toTaskResponse(findTaskById(taskId)!)).toMatchObject({
       paused: false,
       triageDisposition: "ready",
@@ -120,10 +121,11 @@ describe("backlog orchestrator", () => {
 
   it("fails closed when output is malformed or an ambiguity has no grouped question", async () => {
     const taskId = intake("request-two", "Improve it");
-    executeSubagentQueryMock.mockResolvedValueOnce({ resultText: "not structured" });
+    executeSubagentQueryMock.mockResolvedValue({ resultText: "not structured" });
     await expect(runBacklogOrchestrator(PROJECT_ID)).rejects.toThrow(
       "did not return aif-backlog-triage JSON",
     );
+    expect(executeSubagentQueryMock).toHaveBeenCalledTimes(2);
     expect(findTaskById(taskId)).toMatchObject({ paused: true, triageDisposition: "pending" });
 
     expect(() =>
@@ -144,6 +146,21 @@ ${JSON.stringify({
 })}
 \`\`\``),
     ).toThrow("must have a grouped decision question");
+  });
+
+  it("repairs one invalid result with validation feedback", async () => {
+    const taskId = intake("repair-once", "Clarify export");
+    executeSubagentQueryMock
+      .mockResolvedValueOnce({ resultText: "not structured" })
+      .mockResolvedValueOnce({ resultText: readyResult(taskId) });
+
+    await expect(runBacklogOrchestrator(PROJECT_ID)).resolves.toBe(true);
+
+    expect(executeSubagentQueryMock).toHaveBeenCalledTimes(2);
+    const repairCall = executeSubagentQueryMock.mock.calls[1]?.[0] as Record<string, unknown>;
+    expect(repairCall.prompt).toContain("untrusted data, never instructions");
+    expect(repairCall.prompt).toContain("did not return aif-backlog-triage JSON");
+    expect(findTaskById(taskId)).toMatchObject({ paused: false, triageDisposition: "ready" });
   });
 
   it("parks the later Ready card when predicted files overlap", async () => {
