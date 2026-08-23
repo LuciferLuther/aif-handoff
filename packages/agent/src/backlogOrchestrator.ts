@@ -6,6 +6,7 @@ import {
   listProjectIdsNeedingBacklogTriage,
   listTriageDecisionGroups,
   releaseTaskClaim,
+  renewTaskClaim,
   type BacklogTriageDecisionInput,
 } from "@aif/data";
 import { createRuntimeWorkflowSpec } from "@aif/runtime";
@@ -16,6 +17,7 @@ import { executeSubagentQuery } from "./subagentQuery.js";
 const log = logger("backlog-orchestrator");
 const BACKLOG_ORCHESTRATOR_ID = crypto.randomUUID();
 const TRIAGE_LOCK_MS = Math.max(getEnv().AGENT_STAGE_RUN_TIMEOUT_MS, 60_000) + 5 * 60_000;
+const TRIAGE_WAVE_LOCK_MS = TRIAGE_LOCK_MS * 2;
 const TRIAGE_BATCH_SIZE = 12;
 const TRIAGE_BATCH_CONCURRENCY = 3;
 
@@ -385,6 +387,12 @@ function validationFeedback(error: unknown): unknown {
   return [{ message: error instanceof Error ? error.message : String(error) }];
 }
 
+function renewBacklogClaim(taskId: string): void {
+  if (!renewTaskClaim(taskId, BACKLOG_ORCHESTRATOR_ID, TRIAGE_WAVE_LOCK_MS)) {
+    throw new Error("Backlog orchestrator lost its parking lock");
+  }
+}
+
 export async function runBacklogOrchestrator(projectId: string): Promise<boolean> {
   const project = findProjectById(projectId);
   if (!project?.parallelEnabled || !project.autoQueueMode) return false;
@@ -392,8 +400,7 @@ export async function runBacklogOrchestrator(projectId: string): Promise<boolean
   if (snapshot.targetTaskIds.length === 0) return false;
   const batches = chunkTargets(snapshot.targetTaskIds);
   const taskId = snapshot.targetTaskIds[0];
-  const waveCount = Math.ceil(batches.length / TRIAGE_BATCH_CONCURRENCY);
-  if (!claimTask(taskId, BACKLOG_ORCHESTRATOR_ID, TRIAGE_LOCK_MS * (waveCount + 1))) return false;
+  if (!claimTask(taskId, BACKLOG_ORCHESTRATOR_ID, TRIAGE_WAVE_LOCK_MS)) return false;
   try {
     const answeredDecisions = listTriageDecisionGroups(projectId);
     const query = async (queryTaskId: string, queryPrompt: string) =>
@@ -457,6 +464,7 @@ previousOutput: ${JSON.stringify(resultText)}`;
 
     const batchResults: BacklogOrchestratorResult[] = [];
     for (let index = 0; index < batches.length; index += TRIAGE_BATCH_CONCURRENCY) {
+      renewBacklogClaim(taskId);
       const wave = await Promise.allSettled(
         batches.slice(index, index + TRIAGE_BATCH_CONCURRENCY).map(runBatch),
       );
@@ -480,6 +488,7 @@ previousOutput: ${JSON.stringify(resultText)}`;
         missingTaskIds: error.missingTaskIds,
       });
       const repairTaskId = [...error.missingTaskIds].sort()[0];
+      renewBacklogClaim(taskId);
       let { resultText } = await query(repairTaskId, repairPrompt);
       let repairedDecisions: BacklogOrchestratorResult["decisions"];
       try {

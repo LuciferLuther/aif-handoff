@@ -250,6 +250,61 @@ ${JSON.stringify({
     });
   });
 
+  it("renews the parking lock before a later batch wave", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-08-23T00:00:00.000Z"));
+    try {
+      const taskIds = Array.from({ length: 37 }, (_, index) =>
+        intake(`lock-wave-${index}`, `Lock wave card ${index}`),
+      );
+      let callCount = 0;
+      let firstWaveLock = "";
+      let secondWaveLock = "";
+      executeSubagentQueryMock.mockImplementation(({ prompt }: { prompt: string }) => {
+        callCount += 1;
+        if (callCount === 1) firstWaveLock = findTaskById(taskIds[0])?.lockedUntil ?? "";
+        if (callCount === 3) vi.setSystemTime(new Date("2026-08-23T01:00:00.000Z"));
+        if (callCount === 4) secondWaveLock = findTaskById(taskIds[0])?.lockedUntil ?? "";
+        return Promise.resolve({ resultText: readyBatchResult(currentBatchTaskIds(prompt)) });
+      });
+
+      await expect(runBacklogOrchestrator(PROJECT_ID)).resolves.toBe(true);
+
+      expect(callCount).toBe(4);
+      expect(Date.parse(secondWaveLock)).toBeGreaterThan(Date.parse(firstWaveLock));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("stops before a later batch wave when the parking lock expired", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-08-23T00:00:00.000Z"));
+    try {
+      const taskIds = Array.from({ length: 37 }, (_, index) =>
+        intake(`expired-lock-${index}`, `Expired lock card ${index}`),
+      );
+      let callCount = 0;
+      executeSubagentQueryMock.mockImplementation(({ prompt }: { prompt: string }) => {
+        callCount += 1;
+        if (callCount === 3) vi.setSystemTime(new Date("2026-08-23T03:00:00.000Z"));
+        return Promise.resolve({ resultText: readyBatchResult(currentBatchTaskIds(prompt)) });
+      });
+
+      await expect(runBacklogOrchestrator(PROJECT_ID)).rejects.toThrow("lost its parking lock");
+
+      expect(callCount).toBe(3);
+      taskIds.forEach((taskId) => {
+        expect(findTaskById(taskId)).toMatchObject({
+          paused: true,
+          triageDisposition: "pending",
+        });
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("repairs missing grouped decisions after all recommendation batches finish", async () => {
     const taskIds = Array.from({ length: 13 }, (_, index) =>
       intake(`grouped-repair-${index}`, `Grouped repair card ${index}`),
